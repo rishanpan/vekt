@@ -29,7 +29,7 @@ const invoke = native
   : demoInvoke;
 const defaults = {
   theme: "VEKT Dark",
-  icons: "Color",
+  icons: "Material",
   fontSize: 13,
   minimap: false,
   wrap: false,
@@ -44,6 +44,7 @@ try {
   Object.assign(settings, JSON.parse(localStorage.getItem("vekt.settings") || "{}"));
 } catch {}
 if (!themes[settings.theme]) settings.theme = defaults.theme;
+if (!["Color", "Minimal", "Material"].includes(settings.icons)) settings.icons = defaults.icons;
 let root = "",
   view = "Explorer",
   panel = "Terminal",
