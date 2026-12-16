@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VEKT IDE</title>
+    <link rel="icon" href="./icon.png" />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="titlebar" id="titlebar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <img src="./icon.png" alt="VEKT" draggable="false" />
+        </div>
+        <nav id="menubar" aria-label="Application menu"></nav>
+        <div class="title-center" data-tauri-drag-region>
+          <button
+            id="nav-back"
+            data-icon="back"
+            title="Previous editor"
+            aria-label="Previous editor"
+          ></button
+          ><button
+            id="nav-forward"
+            data-icon="arrow"
+            title="Next editor"
+            aria-label="Next editor"
+          ></button
+          ><button id="quick" class="quick" aria-label="Quick open">
+            <span data-icon="search"></span><span id="quick-label">Open a project</span
+            ><kbd>Ctrl P</kbd>
+          </button>
+        </div>
+        <div class="title-actions">
+          <button
+            id="layout-left"
+            title="Toggle sidebar"
+            aria-label="Toggle sidebar"
+            data-icon="sidebar"
+          ></button
+          ><button
+            id="layout-bottom"
+            title="Toggle panel"
+            aria-label="Toggle panel"
+            data-icon="panel"
+          ></button
+          ><button
+            id="layout-right"
+            title="Toggle outline"
+            aria-label="Toggle outline"
+            data-icon="columns"
+          ></button>
+        </div>
+        <div class="window-controls" id="window-controls">
+          <button id="win-min" title="Minimize" aria-label="Minimize" data-icon="minimize"></button
+          ><button id="win-max" title="Maximize" aria-label="Maximize" data-icon="maximize"></button
+          ><button id="win-close" title="Close" aria-label="Close" data-icon="x"></button>
+        </div>
+      </header>
+      <div class="workbench">
+        <nav id="activity" aria-label="Activity bar"></nav>
+        <aside id="sidebar">
+          <div class="side-head">
+            <span id="side-title">EXPLORER</span>
+            <div id="side-tools"></div>
+          </div>
+          <div id="side-content"></div>
+        </aside>
+        <div id="side-resize" class="resize-x"></div>
+        <main id="main">
+          <div class="editor-area">
+            <section id="settings-page" aria-label="Settings" hidden></section>
+            <div id="drop-indicator" hidden>
+              <span data-icon="download"></span><strong>Drop files or a folder to open</strong
+              ><small>Files remain in their original location.</small>
+            </div>
+            <section id="editor-group">
+              <div class="tabs">
+                <div id="tabs" role="tablist"></div>
+                <div class="tab-tools">
+                  <button
+                    id="run-active"
+                    data-icon="play"
+                    title="Run active file (F5)"
+                    aria-label="Run active file"
+                    disabled
+                  ></button
+                  ><button id="split" data-icon="columns" title="Split editor"></button
+                  ><button id="editor-more" data-icon="more" title="Editor commands"></button>
+                </div>
+              </div>
+              <div id="breadcrumbs"></div>
+              <div id="editor-host"></div>
+              <div id="viewer" hidden></div>
+            </section>
+            <section id="split-group" hidden>
+              <div class="tabs">
+                <span id="split-title">Editor split</span
+                ><button id="close-split" title="Close split" data-icon="x"></button>
+              </div>
+              <div id="split-host"></div>
+            </section>
+            <aside id="outline" hidden>
+              <div class="side-head">OUTLINE</div>
+              <div id="outline-list"></div>
+            </aside>
+          </div>
+          <div id="panel-resize" class="resize-y"></div>
+          <section id="panel">
+            <div class="panel-head">
+              <nav id="panel-tabs"></nav>
+              <div id="panel-tools"></div>
+            </div>
+            <div id="panel-body">
+              <div id="terminal-host"></div>
+              <div id="terminal-sessions"></div>
+              <div id="panel-content" hidden></div>
+            </div>
+          </section>
+        </main>
+      </div>
+      <footer class="status">
+        <button id="branch" data-icon="git">Git</button
+        ><button id="status-problems" data-icon="alert">0 errors · 0 warnings</button
+        ><span id="status-message">Ready</span>
+        <div class="status-right">
+          <span id="python-status" title="Python analysis: idle">Python analysis: idle</span
+          ><button id="cursor">Ln 1, Col 1</button><button id="encoding">UTF-8</button
+          ><button id="language">Plain Text</button
+          ><button id="theme-status" data-icon="sun">Theme</button
+          ><button id="settings-status" data-icon="settings" title="Settings"></button>
+        </div>
+      </footer>
+    </div>
+    <dialog id="close-dialog" aria-labelledby="close-title">
+      <form method="dialog">
+        <h2 id="close-title">Save your changes?</h2>
+        <p>The following files have unsaved changes.</p>
+        <ul id="close-files"></ul>
+        <div class="close-actions">
+          <button id="close-save" value="save" class="primary">Save All and Close</button
+          ><button value="discard">Discard and Close</button
+          ><button id="close-cancel" value="cancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="palette">
+      <div class="palette-search">
+        <input
+          id="palette-input"
+          placeholder="Search files or type > for commands"
+          autocomplete="off"
+          aria-label="Command palette"
+        />
+      </div>
+      <div id="palette-results"></div>
+    </dialog>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <div id="menu" hidden></div>
+    <input id="import-file" type="file" accept=".json,.vsix" hidden />
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
