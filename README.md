@@ -26,7 +26,7 @@ I wanted something that felt like VS Code when I'm editing, but that opens insta
 - **Quick open, command palette and workspace search** (Ctrl+P, Ctrl+Shift+P)
 - **Git status** in the explorer and a diff against HEAD
 - **Built-in viewers** for images, PDFs and SQLite databases
-- **11 colour themes**, Material file icons, and themes or icon packs from Open VSX (theme data only, no extension code ever runs)
+- **7 colour themes**, Material file icons (the default), and themes or icon packs from Open VSX (theme data only, no extension code ever runs)
 - **Session restore**: reopens your folder, tabs and layout
 - Save is manual by default, and closing asks about unsaved files
 
@@ -51,6 +51,26 @@ I measured both on the same machine with the same small Rust project open:
 <sub>Measured on my Linux test machine (Debian, Xvfb at 1440×900, software rendering, no GPU), fresh profiles, no extensions, 3 runs each. Window time is polled in 0.5 s steps, so treat it as a rough number. RSS totals count shared pages more than once for both apps. Numbers on a real desktop with a GPU will be different (likely lower for both), but the gap comes from the architecture, not the setup.</sub>
 
 To be fair about the trade-offs: VS Code has a huge extension ecosystem and remote development, and Vekt doesn't run VS Code extensions. If you mostly want a quick, good-looking editor with a terminal and Python support, Vekt is the lighter option.
+
+## Themes
+
+Vekt ships with 7 built-in themes: VEKT Dark (the default), Dark Classic, Darcula Inspired, Rose Night, Paper Light, Warm Light and High Contrast. Switch with **Settings** (Ctrl+,) or by typing `Theme:` in the command palette. You can also add colour themes from Open VSX. The file tree uses Material icons by default; Color and Minimal are still available in Settings.
+
+| VEKT Dark | Dark Classic |
+|---|---|
+| ![VEKT Dark](docs/screenshots/themes/theme-vekt-dark.png) | ![Dark Classic](docs/screenshots/themes/theme-dark-classic.png) |
+
+| Darcula Inspired | Rose Night |
+|---|---|
+| ![Darcula Inspired](docs/screenshots/themes/theme-darcula-inspired.png) | ![Rose Night](docs/screenshots/themes/theme-rose-night.png) |
+
+| Paper Light | Warm Light |
+|---|---|
+| ![Paper Light](docs/screenshots/themes/theme-paper-light.png) | ![Warm Light](docs/screenshots/themes/theme-warm-light.png) |
+
+| High Contrast | |
+|---|---|
+| ![High Contrast](docs/screenshots/themes/theme-high-contrast.png) | |
 
 ## Install
 
@@ -89,6 +109,16 @@ More detail in [docs/building.md](docs/building.md).
 | Ctrl+, | Settings |
 
 Full list in [docs/usage.md](docs/usage.md).
+
+## Known issues
+
+- On Linux the terminal shell picker and tabs say "PowerShell" / "Command Prompt", even though both start `/bin/sh`.
+- The Windows installer isn't code-signed, so SmartScreen may warn on first launch.
+- Only Python gets language-server features (via Pyright, which needs Node.js on PATH). Other languages get highlighting only.
+- Linux builds are .deb only: no AppImage or RPM yet, and no macOS build.
+- The v0.1.3 installers still default to the old "Color" icons. Material is the default from source.
+
+More detail in [docs/known-issues.md](docs/known-issues.md).
 
 ## License
 

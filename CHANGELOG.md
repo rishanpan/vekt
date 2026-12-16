@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Material icon theme is now the default
+
 ## 0.1.3
 - Open Editors and the file tree are separate collapsible sections, and their state is restored with the workspace
 - Settings shows the app version

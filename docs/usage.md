@@ -29,8 +29,12 @@ Python files get diagnostics, hover info, go-to-definition and rename from the b
 
 ## Themes and icons
 
-Settings has 11 built-in themes and three icon modes. You can also install colour and icon themes from Open VSX through the Extensions view. Only theme data is installed.
+Settings has 7 built-in themes and three icon modes. Material icons are the default. You can also install colour and icon themes from Open VSX through the Extensions view. Only theme data is installed.
 
 ## Saving
 
 Saving is manual by default. When you close with unsaved files you get Save All and Close, Discard and Close, or Cancel.
+
+## Known issues
+
+See [known-issues.md](known-issues.md).
