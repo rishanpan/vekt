@@ -187,6 +187,7 @@ pub fn terminal_start(
     #[cfg(not(windows))]
     let shells = unix_shells();
     // Old saved settings may still say "powershell" or "cmd"; use the default shell then.
+    #[cfg(not(windows))]
     let shell = shells
         .iter()
         .find(|s| s.id == profile)
