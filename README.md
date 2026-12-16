@@ -12,7 +12,7 @@ Monaco editing, a real terminal and Python IntelliSense in an 11 MB installer.</
   <a href="docs/building.md">Building</a>
 </p>
 
-![Vekt editor](docs/screenshots/editor.png)
+![Vekt demo: opening a Rust file, switching themes, the command palette and cargo run in the terminal](docs/demo.gif)
 
 I wanted something that felt like VS Code when I'm editing, but that opens instantly and doesn't eat a gigabyte of RAM. That's what Vekt is. The heavy lifting (file access, terminals, the language server and Git) happens in Rust, and the UI runs in the webview your OS already ships with, so there's no bundled copy of Chromium.
 
