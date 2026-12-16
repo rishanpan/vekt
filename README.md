@@ -1,45 +1,95 @@
-# VEKT IDE — v0.1.3
+<p align="center"><img src="icon.png" width="96" alt="Vekt logo"></p>
 
-Windows-first Tauri 2 workbench using Microsoft Monaco, xterm.js, native portable-pty and the existing GWEN-derived integration. This release builds on VEKT 0.1.2; it is not a complete Code-OSS fork.
+<h1 align="center">Vekt</h1>
 
-## Run and upgrade
+<p align="center"><b>A fast, lightweight code editor with a Rust core.</b><br>
+Monaco editing, a real terminal and Python IntelliSense in an 11 MB installer.</p>
 
-1. Close the old VEKT and stop its development terminal. Extract this archive into a **new folder**. Do not copy old `node_modules`, `dist` or `src-tauri/target`.
-2. Install Node.js 22.12+ (or a supported newer LTS), Rust stable, WebView2, Visual Studio Build Tools with Desktop development with C++ (MSVC and Windows SDK), if not already present.
-3. Run `RUN-DEV.bat`, or `npm install` followed by `npm run tauri dev`. Postinstall prepares Material icons and packages Pyright resources. `npm run check:deps` validates the installed worker paths and new language dependencies.
-4. Open your project if not restored. Python itself must be installed separately; set its executable in Settings > Languages · Python if it is not on PATH. The language server also requires Node on PATH, including in an installed build.
-5. Run `VERIFY-WINDOWS.bat` to run dependency, unit, frontend and Rust checks. `BUILD-WINDOWS.bat` attempts the Windows NSIS installer. Complete the native acceptance checklist in QA.md before trusting the release with important work.
+<p align="center">
+  <a href="https://github.com/rishanpan/vekt/releases/latest">Download</a> ·
+  <a href="docs/usage.md">Usage</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/building.md">Building</a>
+</p>
 
-Existing project files are not moved or modified by this upgrade. Manual save remains the default. Ctrl+S saves; Ctrl+Shift+S saves all; F5 runs the supported current file; Ctrl+P opens files; Ctrl+Shift+P opens commands; Ctrl+, opens Settings. The top-right green play button runs supported files using a fresh PowerShell terminal. Close confirms unsaved files with Save All and Close / Discard and Close / Cancel.
+![Vekt editor](docs/screenshots/editor.png)
 
-## What's new in 0.1.3
+I wanted something that felt like VS Code when I'm editing, but that opens instantly and doesn't eat a gigabyte of RAM. That's what Vekt is. The heavy lifting (file access, terminals, the language server and Git) happens in Rust, and the UI runs in the webview your OS already ships with, so there's no bundled copy of Chromium.
 
-- Open Editors and the workspace tree are independent, collapsible sections. Click the header or use Enter/Space when focused. Collapsing a section does not close files or affect unsaved changes.
-- Section disclosure state is restored with the workspace across application restarts. Earlier session records default to expanded. Switching to a new workspace starts with expanded sections.
-- Settings displays the product and release version, without implementation-stack labels. Preview and fallback messages use concise product-oriented wording. Third-party notices and functional dependency information remain in the technical documentation.
+## Features
 
-## What's new in 0.1.2
+- **Monaco editor**: the same editing engine as VS Code, with multi-cursor, minimap, find/replace, split view, breadcrumbs and an outline
+- **Proper syntax highlighting** through TextMate grammars (Shiki), loaded lazily per language, plus SystemVerilog/Verilog and LaTeX
+- **Python IntelliSense** from a bundled Pyright language server: diagnostics, hover, go-to-definition and rename
+- **Integrated terminal**: real PTYs via `portable-pty`, several sessions at once, and they keep running when you hide the panel
+- **Run button / F5** runs the current file in a fresh terminal
+- **Quick open, command palette and workspace search** (Ctrl+P, Ctrl+Shift+P)
+- **Git status** in the explorer and a diff against HEAD
+- **Built-in viewers** for images, PDFs and SQLite databases
+- **11 colour themes**, Material file icons, and themes or icon packs from Open VSX (theme data only, no extension code ever runs)
+- **Session restore**: reopens your folder, tabs and layout
+- Save is manual by default, and closing asks about unsaved files
 
-- Save indicators in Open Editors and the tab strip are synchronized after saves, edits and reverting to the saved value. Saves are still serialized and compare against disk content.
-- Native close button and OS close request share a guarded close procedure; `core:window:allow-destroy` explicitly permits the final native operation. A failed save must leave the window open.
-- Python language analysis via local open-source **Pyright**, not the proprietary Microsoft Pylance extension. The bridge implements stdio JSON-RPC, document sync, diagnostics, completion, hover, signature help, definition, references and rename. Rename is limited to already open models, and cross-file definition navigation is limited to the workspace or already opened models. Python analysis starts on workspace Python files; external files are not analyzed. The server is stopped on workspace switch or application close. No native LSP process was exercised in this environment.
-- Shiki TextMate grammar adapter with richer token scope colors, lazy language loading, existing Monaco language services and fallback for unsupported grammars. Syntax grammars are not semantic analysis. Imported themes map supported token colors to Monaco; full theme fidelity, inherited and complex selectors are not guaranteed.
-- Real public **Open VSX** registry search and VSIX retrieval (not Microsoft's VS Code Marketplace). Import compatible declarative themes and snippets, persist and remove contributions. Executable extension code, extension APIs, extension dependencies and arbitrary grammar contributions are not executed or loaded. The live network path is not yet verified.
-- Compact grouped context menu using real Monaco actions and keybindings, with disabled unsupported actions, separators and keyboard navigation. New run affordance and interpreter-safe PowerShell command generation.
-- Categorized searchable Settings in the editor surface, with persistent UI/editor preferences, Python executable/analysis setting and terminal profile.
+| Terminal | Command palette |
+|---|---|
+| ![Terminal](docs/screenshots/terminal.png) | ![Command palette](docs/screenshots/command-palette.png) |
 
-## Retained features and scope
+## Why Vekt over VS Code?
 
-Actual Monaco editor, per-file models, two editor groups (same-model split), breadcrumbs, quick open, search, simple outline, Problems markers, 11 built-in color themes, 3 icon modes, native folder/file drop, workspace and tab restoration, native file CRUD, Git status and HEAD diff, native xterm/PTY (PowerShell/CMD), PDF.js viewing, image viewing, read-only SQLite tables. Language tokenization covers Monaco's registered languages and custom SystemVerilog and LaTeX fallbacks. Monaco workers support JS/TS, JSON, CSS and HTML; Python has the added Pyright integration. Other languages do not have a dedicated language server in this release.
+VS Code is great, but it's built on [Electron](https://code.visualstudio.com/docs/supporting/faq), which means every install ships its own Chromium and Node.js runtime and runs a main process, a renderer, an extension host and several helpers. Vekt is a [Tauri 2](https://v2.tauri.app/) app instead: a single compiled Rust binary that talks to the system webview (WebView2 on Windows, WebKitGTK on Linux). Less to download, less to load, less sitting in memory.
 
-Single-file runners: Python, JavaScript, Ruby, PowerShell, Bash, PHP, Lua, Go, and Java (installed runtimes required). For C/C++, Rust, HDL, TypeScript, multi-file build tasks and debugging, use the terminal; no debugger or task host yet. Existing terminal session limit applies. External files can be opened and saved but not run from the toolbar or restored on startup. Unsaved buffers and terminal sessions are not restored across app restarts. No internal drag-to-move, file watcher, advanced Git or multi-root project system. Deletion is permanent with confirmation. Viewers retain the existing file size limits (8 MiB text, 32 MiB viewer); SQLite is read-only. Third-party executable VS Code extensions need a compatible host that is not included.
+I measured both on the same machine with the same small Rust project open:
 
-## Preview and QA
+| | **Vekt 0.1.3** | **VS Code 1.151.0** |
+|---|---|---|
+| Windows installer | **11.0 MB** (NSIS) | — |
+| Linux package (.deb) | **13.6 MiB** | 251 MiB |
+| Installed size (Linux) | **~40 MB** | ~1,000 MB |
+| Time to window | **≤ 0.5 s** | 1–3 s |
+| Memory after 12 s idle (RSS, all processes) | **~0.69 GB** | ~1.9 GB (10 processes) |
 
-Open `PREVIEW.html` in a browser to inspect the workbench. It uses sample files, sample terminal output and a read-only editor display; native functions require VEKT. The QA browser harness mocks Tauri and Monaco boundaries and the registry search result. It does not substitute for native Windows tests. `python scripts/make-preview.py` regenerates the preview; `python scripts/browser-qa.py` requires Python Playwright and Chromium (set CHROMIUM if needed). `npm test` runs dependency-free JS unit tests.
+<sub>Measured on my Linux test machine (Debian, Xvfb at 1440×900, software rendering, no GPU), fresh profiles, no extensions, 3 runs each. Window time is polled in 0.5 s steps, so treat it as a rough number. RSS totals count shared pages more than once for both apps. Numbers on a real desktop with a GPU will be different (likely lower for both), but the gap comes from the architecture, not the setup.</sub>
 
-In this environment: 24/24 unit tests passed, JavaScript syntax checks passed, and Chromium UI/mocked IPC regressions passed. The npm registry is unreachable and Rust is unavailable, so no complete frontend or native build, real Pyright process, real TextMate execution or live registry request was verified. No installer is included; see QA.md for details.
+To be fair about the trade-offs: VS Code has a huge extension ecosystem and remote development, and Vekt doesn't run VS Code extensions. If you mostly want a quick, good-looking editor with a terminal and Python support, Vekt is the lighter option.
 
-## Provenance
+## Install
 
-Monaco and Tauri are actual dependencies. GWEN user-provided terminal and icon integration remains credited in source. No full Microsoft or JetBrains workbench or proprietary assets are redistributed. See THIRD_PARTY_NOTICES.md. VEKT's name has not received trademark clearance.
+Grab the latest build from [Releases](https://github.com/rishanpan/vekt/releases/latest):
+
+- **Windows 10/11**: `Vekt_0.1.3_x64-setup.exe` (needs WebView2, which Windows 11 already has)
+- **Debian/Ubuntu**: `sudo apt install ./Vekt_0.1.3_amd64.deb`
+
+Python IntelliSense needs Node.js on your PATH (Pyright runs on Node), and Python itself if you want to run Python files.
+
+## Build from source
+
+You need Rust (stable), Node.js 22.12+ and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
+
+```bash
+git clone https://github.com/rishanpan/vekt.git
+cd vekt
+npm install
+node scripts/prepare-icons.mjs && node scripts/prepare-pyright.mjs   # if npm skipped postinstall
+npm run tauri dev      # run in development
+npm run tauri build    # build the installer
+npm test               # unit tests
+```
+
+More detail in [docs/building.md](docs/building.md).
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+P | Quick open file |
+| Ctrl+Shift+P | Command palette |
+| Ctrl+S / Ctrl+Shift+S | Save / Save all |
+| F5 | Run current file |
+| Ctrl+` | Toggle terminal |
+| Ctrl+, | Settings |
+
+Full list in [docs/usage.md](docs/usage.md).
+
+## License
+
+Apache-2.0 © Rishan Pancham. Third-party components keep their own licenses, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
