@@ -20,7 +20,8 @@ export function createTerminalBridge(ipc) {
     cols: Math.min(400, Math.max(20, term.cols)),
     rows: Math.min(200, Math.max(8, term.rows)),
   });
-  const profiles = new Set(["powershell", "cmd"]);
+  const profiles = new Set(["powershell", "cmd"]); // grows once the shell list is known
+  const allowProfiles = (ids) => ids.forEach((id) => profiles.add(id));
   const active = () => sessions.get(activeId);
   const disconnectObserver = () => {
     observer?.disconnect();
@@ -69,7 +70,10 @@ export function createTerminalBridge(ipc) {
     const resize = () => {
       if (!s.running) return;
       s.fit.fit();
-      void ipc("terminal_resize", { sessionId: s.id, ...dimensions(s.term) }).catch(() => {});
+      void ipc("terminal_resize", {
+        sessionId: s.id,
+        ...dimensions(s.term),
+      }).catch(() => {});
     };
     observer = new ResizeObserver(resize);
     observer.observe(host);
@@ -203,6 +207,7 @@ export function createTerminalBridge(ipc) {
     restart,
     stop,
     list,
+    allowProfiles,
     setTheme() {
       for (const s of sessions.values())
         s.term.options.theme = { ...s.term.options.theme, ...themeColors() };

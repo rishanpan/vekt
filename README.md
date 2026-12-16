@@ -40,7 +40,7 @@ VS Code is great, but it's built on [Electron](https://code.visualstudio.com/doc
 
 I measured both on the same machine with the same small Rust project open:
 
-| | **Vekt 0.1.3** | **VS Code 1.151.0** |
+| | **Vekt 0.1.4** | **VS Code 1.151.0** |
 |---|---|---|
 | Windows installer | **11.0 MB** (NSIS) | — |
 | Linux package (.deb) | **13.6 MiB** | 251 MiB |
@@ -76,8 +76,8 @@ Vekt ships with 7 built-in themes: VEKT Dark (the default), Dark Classic, Darcul
 
 Grab the latest build from [Releases](https://github.com/rishanpan/vekt/releases/latest):
 
-- **Windows 10/11**: `Vekt_0.1.3_x64-setup.exe` (needs WebView2, which Windows 11 already has)
-- **Debian/Ubuntu**: `sudo apt install ./Vekt_0.1.3_amd64.deb`
+- **Windows 10/11**: `Vekt_0.1.4_x64-setup.exe` (needs WebView2, which Windows 11 already has)
+- **Debian/Ubuntu**: `sudo apt install ./Vekt_0.1.4_amd64.deb`
 
 Python IntelliSense needs Node.js on your PATH (Pyright runs on Node), and Python itself if you want to run Python files.
 
@@ -112,11 +112,9 @@ Full list in [docs/usage.md](docs/usage.md).
 
 ## Known issues
 
-- On Linux the terminal shell picker and tabs say "PowerShell" / "Command Prompt", even though both start `/bin/sh`.
 - The Windows installer isn't code-signed, so SmartScreen may warn on first launch.
 - Only Python gets language-server features (via Pyright, which needs Node.js on PATH). Other languages get highlighting only.
 - Linux builds are .deb only: no AppImage or RPM yet, and no macOS build.
-- The v0.1.3 installers still default to the old "Color" icons. Material is the default from source.
 
 More detail in [docs/known-issues.md](docs/known-issues.md).
 

@@ -465,6 +465,7 @@ pub fn run() {
             git_diff,
             db_tables,
             db_rows,
+            terminal::terminal_shells,
             terminal::terminal_start,
             terminal::terminal_write,
             terminal::terminal_resize,

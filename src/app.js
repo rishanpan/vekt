@@ -548,14 +548,22 @@ async function chooseFolder() {
   if (demo) return notify("Open the desktop app to work with your local files.");
   if (workspaceBusy || restoring || dropBusy) return;
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const path = await open({ directory: true, multiple: false, title: "Open workspace folder" });
+  const path = await open({
+    directory: true,
+    multiple: false,
+    title: "Open workspace folder",
+  });
   if (typeof path === "string") await openWorkspace(path);
 }
 async function chooseFiles() {
   if (workspaceBusy || restoring || dropBusy) return;
   if (demo) return notify("Open the desktop app to select local files.");
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const paths = await open({ multiple: true, directory: false, title: "Open files" });
+  const paths = await open({
+    multiple: true,
+    directory: false,
+    title: "Open files",
+  });
   if (paths) await handleDrop(Array.isArray(paths) ? paths : [paths]);
 }
 async function openWorkspace(path, { restore = false } = {}) {
@@ -732,7 +740,9 @@ async function handleDrop(paths) {
       }
     }
     if (plan.external?.length) {
-      const registered = await invoke("external_open", { paths: plan.external });
+      const registered = await invoke("external_open", {
+        paths: plan.external,
+      });
       for (const item of registered) {
         externalPaths.set(item.key, item.absolute);
         await openFile(item.key);
@@ -939,11 +949,16 @@ function showSettings() {
     [
       "Default Profile",
       "Shell used when opening a terminal.",
-      select("", ["powershell", "cmd"], settings.terminalProfile || "powershell", (v) => {
-        settings.terminalProfile = v;
-        settingsSave();
-        renderPanel();
-      }),
+      select(
+        "",
+        shellProfiles.map((p) => p.id),
+        shellProfile(),
+        (v) => {
+          settings.terminalProfile = v;
+          settingsSave();
+          renderPanel();
+        },
+      ),
     ],
   ]);
   add("Files & Workspace", [
@@ -958,7 +973,7 @@ function showSettings() {
       el("span", "setting-value", "Manual"),
     ],
   ]);
-  const about = el("p", "settings-about", "VEKT 0.1.3");
+  const about = el("p", "settings-about", "VEKT 0.1.4");
   groups.append(about);
   page.append(head, wrap);
   const empty = el("p", "settings-empty", "No settings match your search.");
@@ -1230,9 +1245,13 @@ async function openFile(path, line, { record = true } = {}) {
     } else if (demo) {
       renderPreviewCode(f, line);
       $("#language").textContent =
-        { ts: "TypeScript", py: "Python", sv: "SystemVerilog", md: "Markdown", json: "JSON" }[
-          ext(path)
-        ] || ext(path).toUpperCase();
+        {
+          ts: "TypeScript",
+          py: "Python",
+          sv: "SystemVerilog",
+          md: "Markdown",
+          json: "JSON",
+        }[ext(path)] || ext(path).toUpperCase();
     } else {
       editor.setModel(f.model);
       editorAPI
@@ -1504,7 +1523,11 @@ async function renderViewer(f, gen) {
       const load = async () => {
         if (!select.value) return;
         let id = ++request;
-        let data = await invoke("db_rows", { path, table: select.value, offset });
+        let data = await invoke("db_rows", {
+          path,
+          table: select.value,
+          offset,
+        });
         if (id !== request || gen !== openGeneration) return;
         clear(tableHost);
         let table = el("table", "db-table"),
@@ -1579,7 +1602,10 @@ async function renderViewer(f, gen) {
         clear(stage);
         stage.append(canvas);
         label.textContent = `Page ${page} of ${pdf.numPages} · ${Math.round(scale * 100)}%`;
-        renderTask = p.render({ canvasContext: canvas.getContext("2d"), viewport });
+        renderTask = p.render({
+          canvasContext: canvas.getContext("2d"),
+          viewport,
+        });
         try {
           await renderTask.promise;
         } catch (e) {
@@ -1610,9 +1636,12 @@ async function renderViewer(f, gen) {
       return;
     }
     const mime =
-      { svg: "image/svg+xml", jpg: "image/jpeg", jpeg: "image/jpeg", ico: "image/x-icon" }[
-        ext(path)
-      ] || "image/" + ext(path);
+      {
+        svg: "image/svg+xml",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+        ico: "image/x-icon",
+      }[ext(path)] || "image/" + ext(path);
     objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
     let toolbar = el("div", "viewer-toolbar"),
       stage = el("div", "image-stage"),
@@ -1692,15 +1721,15 @@ function renderPanel() {
     body.hidden = true;
     let s = el("select");
     s.setAttribute("aria-label", "Terminal shell");
-    for (let p of ["PowerShell", "Command Prompt"]) {
-      let o = el("option", "", p);
-      o.value = p === "PowerShell" ? "powershell" : "cmd";
+    for (let p of shellProfiles) {
+      let o = el("option", "", p.label);
+      o.value = p.id;
       s.append(o);
     }
-    s.value =
+    let current =
       terminalBridge?.list("workspace").find((t) => t.id === terminalBridge.activeId)?.profile ||
-      settings.terminalProfile ||
-      "powershell";
+      shellProfile();
+    s.value = shellProfiles.some((p) => p.id === current) ? current : defaultShell();
     s.onchange = () => {
       settings.terminalProfile = s.value;
       settingsSave();
@@ -1782,7 +1811,26 @@ function renderPanel() {
   }
 }
 let terminalCreating = false;
-async function newTerminal(profile = "powershell") {
+// Windows offers PowerShell and Command Prompt. On Linux/macOS the Rust side lists
+// the login shell plus any installed bash, zsh, fish and sh.
+let shellProfiles = [
+  { id: "powershell", label: "PowerShell" },
+  { id: "cmd", label: "Command Prompt" },
+];
+const defaultShell = () => shellProfiles[0].id;
+const shellLabel = (id) => shellProfiles.find((p) => p.id === id)?.label || shellProfiles[0].label;
+const shellProfile = () =>
+  shellProfiles.some((p) => p.id === settings.terminalProfile)
+    ? settings.terminalProfile
+    : defaultShell();
+async function loadShells() {
+  if (!native) return;
+  try {
+    const list = await invoke("terminal_shells");
+    if (Array.isArray(list) && list.length) shellProfiles = list;
+  } catch {}
+}
+async function newTerminal(profile = shellProfile()) {
   if (workspaceBusy || terminalCreating) return;
   if (demo) {
     notify("Open the desktop app to use the terminal.");
@@ -1797,6 +1845,7 @@ async function newTerminal(profile = "powershell") {
     if (!terminalBridge) {
       const mod = await import("./terminal.js");
       terminalBridge = mod.createTerminalBridge(invoke);
+      terminalBridge.allowProfiles(shellProfiles.map((p) => p.id));
     }
     await terminalBridge.create("workspace", $("#terminal-host"), profile);
     renderSessions();
@@ -1809,7 +1858,7 @@ function renderSessions() {
   clear(h);
   for (let s of terminalBridge?.list("workspace") || []) {
     let b = button(
-      s.profile === "cmd" ? "Command Prompt" : "PowerShell",
+      shellLabel(s.profile),
       () => {
         terminalBridge.select(s.id, "workspace", $("#terminal-host"));
         renderSessions();
@@ -1841,11 +1890,14 @@ async function runActive() {
   if (f?.dirty || active !== path) return notify("File changed during save; run again when ready");
   const generation = workspaceGeneration;
   showPanel("Terminal");
-  await newTerminal("powershell");
+  await newTerminal(shellProfile());
   if (generation !== workspaceGeneration || active !== path)
     return notify("Run cancelled because the active file changed");
   if (!terminalBridge?.active) return notify("No running terminal");
-  await invoke("terminal_write", { sessionId: terminalBridge.activeId, data: command });
+  await invoke("terminal_write", {
+    sessionId: terminalBridge.activeId,
+    data: command,
+  });
 }
 let contributions = [];
 try {
@@ -2086,7 +2138,7 @@ function renderMarketplace(host, tools) {
   }
   load();
 }
-const commands = [
+let commands = [
   ["File: Open Folder", chooseFolder, ""],
   ["File: New File", () => newEntry(false), ""],
   ["File: New Folder", () => newEntry(true), ""],
@@ -2100,8 +2152,7 @@ const commands = [
   ["View: Toggle Panel", togglePanel, "Ctrl+J"],
   ["View: Toggle Outline", toggleOutline, ""],
   ["View: Split Editor", split, "Ctrl+\\"],
-  ["Terminal: New PowerShell", () => newTerminal("powershell"), ""],
-  ["Terminal: New Command Prompt", () => newTerminal("cmd"), ""],
+  ...shellProfiles.map((p) => ["Terminal: New " + p.label, () => newTerminal(p.id), ""]),
   ["Run: Run Active File", runActive, "F5"],
   ["Editor: Find", () => editor?.trigger("vekt", "actions.find", null), "Ctrl+F"],
   [
@@ -2138,7 +2189,10 @@ const menuDefs = {
   Go: [19],
   View: [6, 7, 8, 9, 10, 11, 12],
   Run: [15],
-  Terminal: [13, 14, 10],
+  Terminal: [
+    ...commands.flatMap(([name], i) => (name.startsWith("Terminal: New ") ? [i] : [])),
+    10,
+  ],
   Help: [20, 21],
 };
 function setupMenu() {
@@ -2409,6 +2463,17 @@ async function init() {
   updateHistory();
   setupNative().catch(fail);
   if (settings.icons === "Material") await loadMaterial();
+  await loadShells();
+  // Menus address commands by index, so keep the two existing slots and
+  // append any extra shells at the end.
+  const slots = commands.flatMap(([name], i) => (name.startsWith("Terminal: New ") ? [i] : []));
+  slots.forEach((slot, n) => {
+    const p = shellProfiles[Math.min(n, shellProfiles.length - 1)];
+    commands[slot] = ["Terminal: New " + p.label, () => newTerminal(p.id), ""];
+  });
+  for (const p of shellProfiles.slice(slots.length))
+    commands.push(["Terminal: New " + p.label, () => newTerminal(p.id), ""]);
+  renderPanel();
   $("#status-message").textContent = nativeOrDemo;
   renderPanel();
   if (demo) {
@@ -2417,7 +2482,12 @@ async function init() {
     folders = new Set(["src", "src/utils", "hardware"]);
     $("#quick-label").textContent = "atlas";
     for (let p of ["src/app.ts", "src/config.ts"])
-      opened.set(p, { path: p, content: demoFiles[p], original: demoFiles[p], dirty: false });
+      opened.set(p, {
+        path: p,
+        content: demoFiles[p],
+        original: demoFiles[p],
+        dirty: false,
+      });
     await openFile("src/main.ts");
     $("#outline").hidden = false;
     renderOutline();
