@@ -152,13 +152,12 @@ test("close permission, close dialog, and dual dirty-indicator synchronization w
   assert(cap.permissions.includes("core:window:allow-destroy"));
   const js = read("src/app.js");
   assert.match(js, /await win\.destroy\(\)/);
-  assert.match(js, /win\.onCloseRequested\(e=>\{e\.preventDefault\(\)/);
-  assert.match(js, /f\.dirty=.*?syncDirty\(f\.path\)/);
+  assert.match(js, /win\s*\.onCloseRequested\(\(?e\)?\s*=>\s*\{\s*e\.preventDefault\(\)/);
+  assert.match(js, /f\.dirty\s*=[\s\S]*?syncDirty\(f\.path\)/);
   assert.match(read("index.html"), /id="close-dialog"/);
   assert.match(read("index.html"), /id="run-active"/);
 });
-// Actual JSON-RPC frontend contract, with a deterministic fake server. This
-// does not substitute for launching the installed Pyright process.
+// Client side of the Pyright protocol, run against a fake server.
 test("Pyright client initializes, synchronizes edits, publishes diagnostics, completes and stops", async () => {
   const events = new Map(),
     calls = [],
