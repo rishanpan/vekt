@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex, MutexGuard, Weak},
     thread,
@@ -152,15 +152,15 @@ fn resolve_program(app: &AppHandle, program: &str) -> Result<PathBuf, String> {
   }
   // A bare name is a program the user installed and put on PATH. Command
   // spawning does not search PATH for a bare name, so it is resolved here.
-  if let Some(paths) = std::env::var_os("PATH") {
-    for dir in std::env::split_paths(&paths) {
-      let candidate = dir.join(&given);
-      if candidate.is_file() {
-        return Ok(candidate);
-      }
-    }
-  }
-  Ok(given)
+  Ok(search_path(&given).unwrap_or(given))
+}
+
+/// The first PATH entry that holds an existing file with this name.
+fn search_path(name: &Path) -> Option<PathBuf> {
+  let paths = std::env::var_os("PATH")?;
+  std::env::split_paths(&paths)
+    .map(|dir| dir.join(name))
+    .find(|candidate| candidate.is_file())
 }
 
 /// Nearly every server Vekt ships is a Node script, so the bundled runtime is
@@ -464,6 +464,14 @@ mod tests {
   fn a_truncated_frame_is_an_error_not_a_hang() {
     let mut stream = Cursor::new(b"Content-Length: 20\r\n\r\n{}".to_vec());
     assert!(read_frame(&mut stream).is_err());
+  }
+
+  #[test]
+  fn a_bare_program_name_is_found_on_path() {
+    // `sh` is on PATH in every environment these tests run in.
+    let found = search_path(Path::new("sh")).expect("sh should resolve on PATH");
+    assert!(found.is_absolute());
+    assert!(search_path(Path::new("definitely-not-a-real-program-xyz")).is_none());
   }
 
   #[test]
