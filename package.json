@@ -23,7 +23,10 @@
     "pdfjs-dist": "^4.10.38",
     "pyright": "1.1.407",
     "shiki": "3.22.0",
-    "vscode-jsonrpc": "^9.0.1"
+    "typescript": "7.0.2",
+    "typescript-language-server": "6.1.0",
+    "vscode-jsonrpc": "^9.0.1",
+    "vscode-langservers-extracted": "4.10.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
