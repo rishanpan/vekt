@@ -10,14 +10,12 @@ export function registryUrl(value) {
     throw Error("Unsupported registry URL");
   return url.href;
 }
-export async function searchRegistry(query, { signal, fetcher = fetch } = {}) {
+async function searchOnce(params, { signal, fetcher }) {
   const url = new URL("/api/-/search", origin);
-  url.searchParams.set("query", query.trim());
-  url.searchParams.set("size", "30");
-  url.searchParams.set("sortBy", query.trim() ? "relevance" : "downloadCount");
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   url.searchParams.set("sortOrder", "desc");
   const r = await fetcher(url.href, { signal });
-  if (!r.ok) throw Error(`Registry request failed (${r.status})`);
+  if (!r.ok) throw Error("Registry request failed (" + r.status + ")");
   const data = await r.json();
   return (data.extensions || [])
     .filter((x) => x.namespace && x.name)
@@ -33,6 +31,51 @@ export async function searchRegistry(query, { signal, fetcher = fetch } = {}) {
       metadata: x.url,
       download: x.files?.download,
     }));
+}
+// Empty query: Themes category plus icon themes, most downloaded first.
+// Non-empty query: search the whole registry.
+export async function searchRegistry(query, { signal, fetcher = fetch } = {}) {
+  const q = query.trim();
+  if (q)
+    return searchOnce(
+      { query: q, size: "30", sortBy: "relevance" },
+      { signal, fetcher },
+    );
+  const lists = await Promise.all([
+    searchOnce({ category: "Themes", size: "40", sortBy: "downloadCount" }, { signal, fetcher }),
+    searchOnce({ query: "icon theme", size: "20", sortBy: "downloadCount" }, { signal, fetcher }),
+  ]);
+  const seen = new Map();
+  for (const item of lists.flat()) if (!seen.has(item.id)) seen.set(item.id, item);
+  return [...seen.values()].sort((a, b) => b.downloads - a.downloads).slice(0, 40);
+}
+const kindCache = new Map();
+// "theme" if the manifest contributes themes or icon themes, otherwise "code".
+export async function extensionKind(item, { fetcher = fetch, signal } = {}) {
+  if (kindCache.has(item.id)) return kindCache.get(item.id);
+  const p = (async () => {
+    const r = await fetcher(
+      registryUrl(
+        "/api/" +
+          encodeURIComponent(item.namespace) +
+          "/" +
+          encodeURIComponent(item.name) +
+          "/" +
+          "latest" +
+          "/file/package.json",
+      ),
+      { signal },
+    );
+    if (!r.ok) throw Error("Cannot read extension manifest");
+    const c = (await r.json()).contributes || {};
+    return (Array.isArray(c.themes) && c.themes.length) ||
+      (Array.isArray(c.iconThemes) && c.iconThemes.length)
+      ? "theme"
+      : "code";
+  })();
+  kindCache.set(item.id, p);
+  p.catch(() => kindCache.delete(item.id));
+  return p;
 }
 export async function downloadContribution(item, { fetcher = fetch, signal } = {}) {
   let url = item.download;

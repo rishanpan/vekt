@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://open-vsx.org https://openvsxorg.blob.core.windows.net; worker-src 'self' blob:; connect-src ipc: http://ipc.localhost 'self' https://open-vsx.org https://openvsxorg.blob.core.windows.net; object-src 'none'; base-uri 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://open-vsx.org https://openvsxorg.blob.core.windows.net https://openvsx.eclipsecontent.org; worker-src 'self' blob:; connect-src ipc: http://ipc.localhost 'self' https://open-vsx.org https://openvsxorg.blob.core.windows.net https://openvsx.eclipsecontent.org; object-src 'none'; base-uri 'none'"
     }
   },
   "bundle": {

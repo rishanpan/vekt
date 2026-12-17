@@ -78,7 +78,7 @@ export function loadContributions(storage) {
             x &&
             typeof x.id === "string" &&
             Array.isArray(x.assets) &&
-            x.assets.every((a) => a && ["theme", "snippets"].includes(a.kind)),
+            x.assets.every((a) => a && ["theme", "snippets", "iconTheme"].includes(a.kind)),
         )
       : [];
   } catch {
@@ -108,7 +108,11 @@ export async function inspectContribution(file) {
       filter: (f) => {
         total += f.originalSize;
         if (total > 30 * 1024 * 1024) throw Error("Expanded archive exceeds 30 MiB");
-        return f.name === "extension/package.json" || /\.json$/i.test(f.name);
+        return (
+          f.name === "extension/package.json" ||
+          /\.json$/i.test(f.name) ||
+          /\.(svg|png|jpe?g)$/i.test(f.name)
+        );
       },
     });
     const read = (p) => {
@@ -127,6 +131,9 @@ export async function inspectContribution(file) {
       const a = cleanTheme(data, t.label || name);
       if (a) assets.push(a);
     }
+    const iconTheme = extractIconTheme(archive, manifest, strFromU8);
+    if (iconTheme)
+      assets.push({ kind: "iconTheme", name: iconTheme.label, manifest: iconTheme.manifest });
     for (const s of (manifest.contributes?.snippets || []).slice(0, 100)) {
       const a = cleanSnippets(read(s.path), name + " · " + s.language, s.language);
       if (a) assets.push(a);
@@ -170,4 +177,100 @@ export function registerSnippets(monaco, a) {
       };
     },
   });
+}
+
+// Icon themes: only the icon theme JSON and the SVG/PNG images it references are read.
+const ICON_DB = "vekt-icon-themes";
+function iconDb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open(ICON_DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("themes");
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+async function iconDbOp(mode, fn) {
+  const db = await iconDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("themes", mode);
+    const req = fn(tx.objectStore("themes"));
+    tx.oncomplete = () => resolve(req?.result);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+export const saveIconTheme = (id, data) => iconDbOp("readwrite", (s) => s.put(data, id));
+export const loadIconTheme = (id) => iconDbOp("readonly", (s) => s.get(id));
+export const deleteIconTheme = (id) => iconDbOp("readwrite", (s) => s.delete(id));
+
+const normPath = (p) => {
+  const out = [];
+  for (const part of p.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  return out.join("/");
+};
+const b64 = (bytes) => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+// Returns { label, manifest } with iconPaths replaced by data URLs, or null.
+export function extractIconTheme(archive, manifest, strFromU8) {
+  const t = (manifest.contributes?.iconThemes || [])[0];
+  if (!t || !t.path) return null;
+  const themePath = normPath("extension/" + String(t.path).replace(/^\.\//, ""));
+  const raw = archive[themePath];
+  if (!raw) return null;
+  let data;
+  try {
+    data = JSON.parse(strFromU8(raw));
+  } catch {
+    return null;
+  }
+  if (!data || typeof data.iconDefinitions !== "object") return null;
+  const dir = themePath.split("/").slice(0, -1).join("/");
+  const defs = {};
+  let count = 0;
+  for (const [id, def] of Object.entries(data.iconDefinitions).slice(0, 4000)) {
+    const rel = def && typeof def.iconPath === "string" ? def.iconPath : null;
+    if (!rel) continue;
+    const p = normPath(dir + "/" + rel);
+    const bytes = archive[p];
+    if (!bytes || bytes.length > 200_000) continue;
+    const mime = /\.png$/i.test(p)
+      ? "image/png"
+      : /\.jpe?g$/i.test(p)
+        ? "image/jpeg"
+        : /\.svg$/i.test(p)
+          ? "image/svg+xml"
+          : null;
+    if (!mime) continue;
+    defs[id] = "data:" + mime + ";base64," + b64(bytes);
+    count++;
+  }
+  if (!count) return null;
+  const map = (o) => {
+    const out = {};
+    if (o && typeof o === "object")
+      for (const [k, v] of Object.entries(o))
+        if (typeof v === "string" && defs[v]) out[k.toLowerCase()] = v;
+    return out;
+  };
+  const pick = (k) => (typeof data[k] === "string" && defs[data[k]] ? data[k] : undefined);
+  return {
+    label: cleanName(t.label || manifest.displayName || manifest.name),
+    manifest: {
+      iconDefinitions: defs,
+      file: pick("file"),
+      folder: pick("folder"),
+      folderExpanded: pick("folderExpanded") || pick("folder"),
+      fileExtensions: map(data.fileExtensions),
+      fileNames: map(data.fileNames),
+      folderNames: map(data.folderNames),
+      folderNamesExpanded: map(data.folderNamesExpanded),
+    },
+  };
 }
