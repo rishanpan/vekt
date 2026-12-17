@@ -1,0 +1,122 @@
+//! HTTP to OpenRouter for the two AI features. The webview never holds the key:
+//! the frontend sends a secret name and the key is read here, so a stray script
+//! in the page cannot lift it out of the window.
+use crate::secrets;
+use serde_json::{json, Value};
+
+const API: &str = "https://openrouter.ai/api/v1";
+const SITE: &str = "https://github.com/rishanpan/vekt";
+
+fn agent() -> ureq::Agent {
+  ureq::Agent::config_builder()
+    .http_status_as_error(false)
+    .timeout_global(Some(std::time::Duration::from_secs(40)))
+    .build()
+    .new_agent()
+}
+
+fn body_text(response: ureq::http::Response<ureq::Body>) -> Result<(u16, String), String> {
+  let status = response.status().as_u16();
+  let text = response
+    .into_body()
+    .read_to_string()
+    .map_err(|e| e.to_string())?;
+  Ok((status, text))
+}
+
+fn failure(status: u16, text: &str) -> String {
+  if status == 401 || status == 403 {
+    return "OpenRouter rejected the key. Save a valid key in Settings.".into();
+  }
+  if status == 402 {
+    return "The OpenRouter account has no credit left.".into();
+  }
+  if status == 429 {
+    return "OpenRouter is rate limiting; try again in a moment.".into();
+  }
+  let detail: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+  let message = detail
+    .pointer("/error/message")
+    .and_then(Value::as_str)
+    .unwrap_or("request failed");
+  format!("OpenRouter: {message} ({status})")
+}
+
+fn key(name: &str) -> Result<String, String> {
+  let value = tauri::async_runtime::block_on(secrets::secrets_get(name.to_string()))?;
+  if value.is_empty() {
+    return Err("No key saved. Add one in Settings.".into());
+  }
+  Ok(value)
+}
+
+/// One cheap request so a save can prove the key works before the user trusts it.
+#[tauri::command]
+pub async fn ai_check_key(name: String) -> Result<(), String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let key = key(&name)?;
+    let response = agent()
+      .get(&format!("{API}/key"))
+      .header("Authorization", &format!("Bearer {key}"))
+      .header("HTTP-Referer", SITE)
+      .header("X-Title", "VEKT")
+      .call()
+      .map_err(|e| format!("OpenRouter is unreachable: {e}"))?;
+    let (status, text) = body_text(response)?;
+    if !(200..300).contains(&status) {
+      return Err(failure(status, &text));
+    }
+    Ok(())
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn ai_models(name: String) -> Result<Vec<Value>, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let key = key(&name)?;
+    let response = agent()
+      .get(&format!("{API}/models"))
+      .header("Authorization", &format!("Bearer {key}"))
+      .header("HTTP-Referer", SITE)
+      .header("X-Title", "VEKT")
+      .call()
+      .map_err(|e| format!("OpenRouter is unreachable: {e}"))?;
+    let (status, text) = body_text(response)?;
+    if !(200..300).contains(&status) {
+      return Err(failure(status, &text));
+    }
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let models = parsed
+      .get("data")
+      .and_then(Value::as_array)
+      .cloned()
+      .unwrap_or_default();
+    Ok(
+      models
+        .into_iter()
+        .filter_map(|m| {
+          let id = m.get("id")?.as_str()?.to_string();
+          let pricing = m.get("pricing").cloned().unwrap_or(Value::Null);
+          Some(json!({
+            "id": id,
+            "name": m.get("name").and_then(Value::as_str).unwrap_or(""),
+            "prompt": pricing.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            "completion": pricing.get("completion").and_then(Value::as_str).unwrap_or(""),
+            "context": m.get("context_length").and_then(Value::as_u64).unwrap_or(0),
+          }))
+        })
+        .collect(),
+    )
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+/// Reprints the key hint for the settings row without handing the key itself to the page.
+#[tauri::command]
+pub async fn ai_status(name: String) -> Result<Value, String> {
+  let tail = secrets::secrets_hint(name).await.unwrap_or_default();
+  Ok(json!({ "present": !tail.is_empty(), "last4": tail }))
+}
