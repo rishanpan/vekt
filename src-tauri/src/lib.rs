@@ -1,4 +1,6 @@
+mod ai;
 mod lsp;
+mod secrets;
 mod terminal;
 use rusqlite::{types::ValueRef, Connection, OpenFlags};
 use serde::Serialize;
@@ -457,6 +459,13 @@ pub fn run() {
         .manage(ExternalFiles(Mutex::new(HashMap::new())))
         .manage(terminal::TerminalState(Mutex::new(HashMap::new())))
         .invoke_handler(tauri::generate_handler![
+            ai::ai_check_key,
+            ai::ai_models,
+            ai::ai_status,
+            secrets::secrets_set,
+            secrets::secrets_get,
+            secrets::secrets_delete,
+            secrets::secrets_present,
             lsp::lsp_start,
             lsp::lsp_send,
             lsp::lsp_stop,
