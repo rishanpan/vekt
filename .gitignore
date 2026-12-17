@@ -3,4 +3,5 @@ dist/
 src-tauri/target/
 public/material-icons/
 /src-tauri/resources/pyright/
+/src-tauri/resources/lsp/
 /src-tauri/gen/
