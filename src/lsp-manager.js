@@ -328,10 +328,14 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
 
     function register(caps) {
       const list = providersFor(languageId);
-      if (caps.completionProvider)
+      // Not every server lists completionProvider (the JSON server answers the
+      // request but omits the capability), so the provider is always registered
+      // and a server that returns nothing simply adds no suggestions.
+      {
+        const trigger = [...new Set([...(caps.completionProvider?.triggerCharacters || []), ".", ":"])];
         list.push(
           m.languages.registerCompletionItemProvider(languageId, {
-            triggerCharacters: [...new Set([...(caps.completionProvider.triggerCharacters || []), ".", ":"])],
+            triggerCharacters: trigger,
             async provideCompletionItems(model, pos) {
               const res = await call(model, pos, "textDocument/completion", { context: { triggerKind: 1 } });
               const word = model.getWordUntilPosition(pos);
@@ -356,6 +360,7 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
             },
           }),
         );
+      }
       if (caps.hoverProvider)
         list.push(
           m.languages.registerHoverProvider(languageId, {
