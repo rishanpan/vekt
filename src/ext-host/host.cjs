@@ -372,6 +372,24 @@ function createHost({ write, version = "0.2.0" }) {
         }
       } else if (isRequest(message)) {
         handleRequest(message);
+      } else if (message.method === "document/feed") {
+        // The page saw a document change, open or save; an extension hears it
+        // through the same events VS Code fires.
+        const params = message.params || {};
+        const document = shim.documentFrom(params.document);
+        if (document) {
+          shim.diagnostics.setDocuments(params.open || []);
+          const event = { document };
+          if (params.kind === "open") shim.events?.open.fire(event);
+          else if (params.kind === "close") shim.events?.close.fire(event);
+          else if (params.kind === "save") shim.events?.save.fire(document);
+          else if (params.kind === "change")
+            shim.events?.document.fire({
+              document,
+              reason: params.reason,
+              contentChanges: params.changes || [],
+            });
+        }
       } else if (message.method === "diagnostics/feed") {
         // The page owns the editor's problems; an extension only reads them.
         shim.diagnostics.update(

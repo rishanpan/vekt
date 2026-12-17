@@ -421,6 +421,15 @@ function createShim(send, version, hooks = {}) {
     return { values, all };
   }
 
+
+  // One emitter per workspace event; the host fires into these, so a listener
+  // registered once keeps working for the life of the extension.
+  const workspaceEvents = Object.fromEntries(
+    ["configuration", "document", "open", "close", "save", "beforeSave", "folders", "created", "renamed", "deleted", "changed"].map(
+      (name) => [name, new EventEmitter()],
+    ),
+  );
+
   const workspace = {
     get name() {
       return folders.length ? path.basename(folders[0].uri.fsPath) : "";
@@ -501,16 +510,27 @@ function createShim(send, version, hooks = {}) {
       return documentFrom(await request("workspace/openDocument", { uri }));
     },
     applyEdit: (edit) => request("workspace/applyEdit", { edits: edit ? editsOf(edit) : [] }),
-    onDidChangeConfiguration: new EventEmitter().event,
-    onDidChangeTextDocument: new EventEmitter().event,
-    onDidOpenTextDocument: new EventEmitter().event,
-    onDidCloseTextDocument: new EventEmitter().event,
-    onDidSaveTextDocument: new EventEmitter().event,
-    onDidChangeWorkspaceFolders: new EventEmitter().event,
+    // One emitter per event, not a new one per access: an extension subscribes
+    // once and the host fires into the same emitter.
+    onDidChangeConfiguration: workspaceEvents.configuration.event,
+    onDidChangeTextDocument: workspaceEvents.document.event,
+    onDidOpenTextDocument: workspaceEvents.open.event,
+    onDidCloseTextDocument: workspaceEvents.close.event,
+    onDidSaveTextDocument: workspaceEvents.save.event,
+    onWillSaveTextDocument: workspaceEvents.beforeSave.event,
+    onDidChangeWorkspaceFolders: workspaceEvents.folders.event,
+    onDidCreateFiles: workspaceEvents.created.event,
+    onDidRenameFiles: workspaceEvents.renamed.event,
+    onDidDeleteFiles: workspaceEvents.deleted.event,
+    onWillCreateFiles: workspaceEvents.created.event,
+    onWillRenameFiles: workspaceEvents.renamed.event,
+    onWillDeleteFiles: workspaceEvents.deleted.event,
+    // An extension that asks for trust gets a real answer rather than undefined.
+    isTrusted: true,
     createFileSystemWatcher: () => ({
-      onDidCreate: new EventEmitter().event,
-      onDidChange: new EventEmitter().event,
-      onDidDelete: new EventEmitter().event,
+      onDidCreate: workspaceEvents.created.event,
+      onDidChange: workspaceEvents.changed.event,
+      onDidDelete: workspaceEvents.deleted.event,
       dispose() {},
     }),
   };
@@ -578,6 +598,7 @@ function createShim(send, version, hooks = {}) {
   };
 
   let openDocuments = [];
+
 
   const languageDiagnostics = new EventEmitter();
   const diagnostics = {
@@ -972,7 +993,7 @@ function createShim(send, version, hooks = {}) {
 
   api.commands.raw = (command) => commands.get(command);
 
-  return { api, documentFrom, disposable, diagnostics };
+  return { api, documentFrom, disposable, diagnostics, events: workspaceEvents };
 }
 
 module.exports = { createShim };
