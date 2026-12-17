@@ -1,4 +1,6 @@
 mod ai;
+mod exthost;
+mod extensions;
 mod lsp;
 mod secrets;
 mod terminal;
@@ -455,11 +457,20 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(lsp::LspState::default())
+        .manage(exthost::ExtHostState::default())
         .manage(Workspace(Mutex::new(None)))
         .manage(ExternalFiles(Mutex::new(HashMap::new())))
         .manage(terminal::TerminalState(Mutex::new(HashMap::new())))
         .invoke_handler(tauri::generate_handler![
             ai::ai_check_key,
+            extensions::extensions_install,
+            extensions::extensions_uninstall,
+            extensions::extensions_list,
+            extensions::extensions_set_enabled,
+            extensions::extensions_entry,
+            exthost::ext_start,
+            exthost::ext_send,
+            exthost::ext_stop,
             ai::ai_models,
             ai::ai_status,
             secrets::secrets_set,
