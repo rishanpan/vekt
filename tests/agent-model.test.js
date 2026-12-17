@@ -16,13 +16,15 @@ test("the default model is the DeepSeek v4.1 id Rishan chose", () => {
 });
 
 test("an id the catalogue does not list is passed through, not replaced", () => {
-  assert.match(source, /function throughTemplate/);
-  assert.match(source, /function resolveModel/);
-  assert.match(source, /findModel\(registry, wanted\) \|\| throughTemplate\(registry, wanted, TEMPLATE_MODEL\)/);
-  assert.match(source, /\.\.\.template, id, name: id/);
+  // The catalogue ships older DeepSeek ids, so the default has to borrow a
+  // transport from one of them while keeping its own id.
+  assert.match(source, /const template = models\.find\(\(m\) => m\.id === TEMPLATE_MODEL\)/);
+  assert.match(source, /return \{ \.\.\.template, id: wanted, name: wanted \}/);
+  assert.match(source, /if \(known\) return known;/);
 });
 
 test("overrides still resolve through the same path", () => {
+  // Both the first open and a model switch go through the one resolver.
   assert.match(source, /resolveModel\(registry, state\.model\)/);
-  assert.match(source, /resolveModel\(state\.registry, state\.[a-zA-Z]+model\)|resolveModel\(state\.registry/);
+  assert.match(source, /const next = resolveModel\(registry, id\)/);
 });

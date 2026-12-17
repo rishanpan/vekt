@@ -1,0 +1,129 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, writeFile, copyFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { once } from "node:events";
+
+const fakeSession = `
+export async function createSession({ emit }) {
+  console.log("vendor diagnostic");
+  process.stdout.write("another vendor diagnostic\\n");
+  emit({ type: "session_started" });
+  return {
+    async prompt(text) {
+      if (text === "reject") throw new Error("provider rejected prompt");
+      if (text === "unhandled") {
+        Promise.reject(new Error("unhandled failure"));
+        await new Promise(() => {});
+      }
+      if (text === "hang") await new Promise(() => {});
+      if (text === "abortable") await new Promise((resolve) => { this.release = resolve; });
+      else emit({ type: "text_delta", text: "Hi!" });
+    },
+    async abort() { this.release?.(); },
+    async newSession() { emit({ type: "session_started" }); },
+    dispose() {},
+  };
+}
+`;
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "vekt-main-"));
+  await mkdir(join(root, "agent"));
+  await writeFile(join(root, "package.json"), '{"type":"module"}');
+  await copyFile(new URL("../src/agent/main.js", import.meta.url), join(root, "agent/main.js"));
+  await copyFile(new URL("../src/agent-wire.js", import.meta.url), join(root, "agent-wire.js"));
+  await writeFile(join(root, "agent/session.js"), fakeSession);
+  const child = spawn(process.execPath, [join(root, "agent/main.js")], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, OPENROUTER_API_KEY: "test-key-not-real" },
+  });
+  const closed = once(child, "close");
+  const lines = [];
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+  const reader = createInterface({ input: child.stdout });
+  reader.on("line", (line) => lines.push(line));
+  t.after(async () => {
+    child.kill();
+    await closed;
+    reader.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  async function waitFor(count) {
+    const until = Date.now() + 5000;
+    while (lines.length < count) {
+      if (Date.now() >= until) assert.fail("Timed out: " + stderr);
+      if (child.exitCode != null) assert.fail("Sidecar exited: " + stderr);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return lines.map(JSON.parse);
+  }
+  function send(type, fields = {}) {
+    child.stdin.write(JSON.stringify({ type, ...fields }) + "\n");
+  }
+  async function waitForDispatch(count) {
+    const until = Date.now() + 5000;
+    while ((stderr.match(/prompt dispatched/g) || []).length < count) {
+      if (Date.now() >= until) assert.fail("Dispatch timed out: " + stderr);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+  return { child, closed, lines, send, waitFor, waitForDispatch };
+}
+
+test("NDJSON main: success, rejection, cancellation and another prompt", async (t) => {
+  const f = await fixture(t);
+  f.send("prompt", { text: "say hi", turnId: "one" });
+  assert.deepEqual(await f.waitFor(3), [
+    { type: "session_started" },
+    { type: "text_delta", text: "Hi!", turnId: "one" },
+    { type: "turn_end", turnId: "one" },
+  ]);
+  f.send("prompt", { text: "reject", turnId: "two" });
+  assert.deepEqual((await f.waitFor(5)).slice(3), [
+    { type: "error", message: "provider rejected prompt", turnId: "two" },
+    { type: "turn_end", turnId: "two" },
+  ]);
+  f.send("prompt", { text: "abortable", turnId: "three" });
+  // Wait for dispatch rather than letting abort cancel a queued prompt.
+  await f.waitForDispatch(3);
+  f.send("new_session");
+  f.send("prompt", { text: "say hi", turnId: "four" });
+  assert.deepEqual((await f.waitFor(9)).slice(5), [
+    { type: "turn_end", turnId: "three", aborted: true },
+    { type: "session_started" },
+    { type: "text_delta", text: "Hi!", turnId: "four" },
+    { type: "turn_end", turnId: "four" },
+  ]);
+  f.child.stdin.end();
+  const [code] = await f.closed;
+  assert.equal(code, 0);
+});
+
+test("NDJSON main flushes error and end on an unhandled rejection", async (t) => {
+  const f = await fixture(t);
+  f.send("prompt", { text: "unhandled", turnId: "fatal" });
+  const [code] = await f.closed;
+  assert.equal(code, 1);
+  assert.deepEqual(f.lines.map(JSON.parse), [
+    { type: "session_started" },
+    { type: "error", message: "unhandled failure", turnId: "fatal" },
+    { type: "turn_end", turnId: "fatal" },
+  ]);
+});
+
+test("NDJSON main terminates when a cancelled prompt never settles", async (t) => {
+  const f = await fixture(t);
+  f.send("prompt", { text: "hang", turnId: "hang" });
+  await f.waitFor(1);
+  await f.waitForDispatch(1);
+  f.send("abort");
+  const [code] = await f.closed;
+  assert.equal(code, 1);
+  assert.deepEqual(f.lines.map(JSON.parse).map((m) => m.type),
+    ["session_started", "error", "turn_end"]);
+});

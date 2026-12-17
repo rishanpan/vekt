@@ -11,19 +11,6 @@ export const lineBreak = "\n";
 // Lines can hold a whole file diff, so the ceiling is generous but finite.
 export const maxLineBytes = 8 * 1024 * 1024;
 
-/**
- * UTF-8 length without TextEncoder or Buffer. Both the page and the sidecar
- * load this module, and only one of them has Node's globals.
- */
-function byteLength(text) {
-  let bytes = 0;
-  for (const char of text) {
-    const code = char.codePointAt(0);
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-  }
-  return bytes;
-}
-
 const fromFrontend = new Set([
   "prompt",
   "abort",
@@ -64,7 +51,7 @@ export function encode(message) {
  */
 export function decode(line, direction = "fromFrontend") {
   const text = String(line).trim();
-  if (!text || byteLength(text) > maxLineBytes) return null;
+  if (!text || new TextEncoder().encode(text).byteLength > maxLineBytes) return null;
   let value;
   try {
     value = JSON.parse(text);

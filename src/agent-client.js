@@ -1,57 +1,156 @@
-// There can be more than one conversation per workspace, but only one at a
-// time: a second panel talks to the same session. The sidecar keeps its own
-// copy so a reloaded page still finds its history.
-import { decode, drainLines } from "./agent-wire.js";
+import { decode, drainLines, maxLineBytes } from "./agent-wire.js";
 
-/** Messages that only make sense while a turn is running. */
-const turnOnly = new Set(["text_delta", "thinking_delta", "tool_update"]);
+const turnOnly = new Set([
+  "text_delta", "thinking_delta", "tool_start", "tool_update", "tool_end",
+  "diff_proposed", "awaiting_approval", "turn_end",
+]);
+let lastGeneration = 0;
 
-export function createAgentClient({ invoke, listen, workspace, onChange }) {
-  let generation = 0;
-  let running = false;
+function nextGeneration() {
+  lastGeneration = Math.max(lastGeneration + 1, Date.now());
+  return lastGeneration;
+}
+
+export function createAgentClient({ invoke, listen, workspace, onChange, watchdogMs = 30000 }) {
+  let connection = null;
+  let active = null;
+  let model = "";
   let buffer = "";
-  let turnText = "";
-  let started = false;
-  const messages = [];
-  const pending = new Map();
+  let timer = null;
   let sequence = 0;
+  let turnSequence = 0;
+  const messages = [];
+  const approvals = new Set();
+  const client = {
+    start, stop, prompt, abort, approve, acceptHunks, rejectHunks,
+    undo, setModel, newSession, receive, messages,
+    onChange,
+    isRunning: () => active !== null,
+  };
 
-  const notify = () => onChange?.({ messages, running });
-
-  const send = (message) =>
-    invoke("agent_send", { generation, message }).then(
-      () => true,
-      (error) => {
-        append({ role: "error", text: String(error?.message || error) });
-        return false;
-      },
-    );
+  function notify() {
+    client.onChange?.({ messages, running: active !== null });
+  }
 
   function append(entry) {
-    messages.push({ id: `m${++sequence}`, ...entry });
+    messages.push({ id: "m" + ++sequence, ...entry });
     notify();
+  }
+
+  function errorText(error) {
+    return String(error?.message || error || "Codemonkey failed.");
+  }
+
+  function bounded(promise, message) {
+    let timeout;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(message)), watchdogMs);
+      }),
+    ]).finally(() => clearTimeout(timeout));
+  }
+
+  function clearTimer() {
+    clearTimeout(timer);
+    timer = null;
+  }
+
+  function finish() {
+    clearTimer();
+    const turn = active;
+    active = null;
+    turn?.settle();
+    approvals.clear();
+    for (const entry of messages) {
+      if (entry.role === "tool") {
+        entry.done = true;
+        entry.approval = null;
+      }
+    }
+    notify();
+  }
+
+  function release(c) {
+    for (const off of c.listeners.splice(0)) off?.();
+  }
+
+  function retire(c = connection) {
+    if (!c || connection !== c) return Promise.resolve();
+    connection = null;
+    buffer = "";
+    release(c);
+    // Generation checking prevents a late stop from killing a replacement.
+    if (!c.requested) return Promise.resolve();
+    return bounded(Promise.resolve().then(() =>
+      invoke("agent_stop", { generation: c.generation })
+    ), "Codemonkey stop timed out.").catch(() => {});
+  }
+
+  function armWatchdog() {
+    clearTimer();
+    if (!active) return;
+    const turn = active;
+    // A visible approval is user input, not a stalled provider request.
+    const delay = approvals.size ? 10 * 60 * 1000 + watchdogMs : watchdogMs;
+    timer = setTimeout(() => {
+      if (active !== turn) return;
+      void retire();
+      finish();
+      append({
+        role: "error",
+        text: "Codemonkey sent no progress for " + Math.ceil(delay / 1000) +
+          " seconds. The sidecar was stopped. Send again to retry.",
+      });
+    }, delay);
+  }
+
+  async function send(message, c = connection) {
+    if (!c || connection !== c || !c.started) return false;
+    try {
+      const write = bounded(c.writes.then(() => {
+        if (connection !== c) return;
+        return invoke("agent_send", { generation: c.generation, message });
+      }), "Codemonkey command timed out.");
+      c.writes = write.catch(() => {});
+      await write;
+      return connection === c;
+    } catch (error) {
+      if (connection === c) {
+        void retire(c);
+        finish();
+        append({ role: "error", text: errorText(error) });
+      }
+      return false;
+    }
   }
 
   function delta(kind, text) {
     if (!text) return;
+    const role = kind === "thinking_delta" ? "thinking" : "assistant";
     const last = messages.at(-1);
-    if (last?.role === "assistant" && kind === "text_delta") last.text += text;
-    else append({ role: kind === "thinking_delta" ? "thinking" : "assistant", text });
-    notify();
+    if (last?.role === role) {
+      last.text += text;
+      notify();
+    } else {
+      append({ role, text });
+    }
   }
 
-  /** One line from the sidecar becomes one visible change in the panel. */
   function line(text) {
     const message = decode(text, "fromHost");
     if (!message) return;
-    // A late delta after Stop would keep drawing into a finished turn.
-    if (!running && turnOnly.has(message.type)) return;
+    if (message.turnId != null && message.turnId !== active?.id) return;
+    if (turnOnly.has(message.type) && !active) return;
+    if (active && (turnOnly.has(message.type) || message.type === "error"))
+      armWatchdog();
+
+    const tool = message.toolCallId == null ? null : [...messages].reverse().find((m) =>
+      m.role === "tool" && m.id === message.toolCallId);
     switch (message.type) {
       case "text_delta":
-        delta("text_delta", message.text);
-        break;
       case "thinking_delta":
-        delta("thinking_delta", message.text);
+        delta(message.type, message.text);
         break;
       case "tool_start":
         append({
@@ -65,160 +164,212 @@ export function createAgentClient({ invoke, listen, workspace, onChange }) {
           approval: null,
         });
         break;
-      case "tool_update": {
-        const tool = messages.find((m) => m.id === message.toolCallId);
+      case "tool_update":
         if (tool) tool.output = message.text;
         notify();
         break;
-      }
-      case "tool_end": {
-        const tool = messages.find((m) => m.id === message.toolCallId);
-        if (tool) tool.done = true;
+      case "tool_end":
+        approvals.delete(message.toolCallId);
+        if (tool) {
+          tool.done = true;
+          tool.approval = null;
+          tool.isError = !!message.isError;
+        }
+        armWatchdog();
         notify();
         break;
-      }
-      case "diff_proposed": {
-        const entry = messages.find((m) => m.id === message.toolCallId) || null;
+      case "diff_proposed":
         append({
           role: "diff",
           toolCallId: message.toolCallId,
-          files: message.files || [],
-          text: entry ? entry.title : "Proposed change",
+          files: message.files || (message.path ? [{
+            path: message.path, before: message.before, after: message.after,
+          }] : []),
+          text: tool?.title || "Proposed change",
         });
         break;
-      }
-      case "awaiting_approval": {
-        const tool = messages.find((m) => m.id === message.toolCallId);
+      case "awaiting_approval":
         if (message.resolved) {
+          approvals.delete(message.toolCallId);
           if (tool) tool.approval = null;
-        } else if (tool) {
-          tool.approval = { toolCallId: message.toolCallId, kind: message.kind || "command", command: message.command };
+        } else {
+          approvals.add(message.toolCallId);
+          if (tool) tool.approval = {
+            toolCallId: message.toolCallId,
+            kind: message.kind || "command",
+            command: message.command,
+            path: message.path,
+          };
         }
+        armWatchdog();
         notify();
         break;
-      }
       case "model_set":
-        append({ role: "note", text: `Model: ${message.model}` });
+        model = message.model;
+        append({ role: "note", text: "Model: " + message.model });
         break;
       case "undo_done":
-        append({ role: "note", text: message.files?.length ? `Reverted ${message.files.length} file(s)` : "Nothing to undo" });
+        append({
+          role: "note",
+          text: message.files?.length ? "Reverted " + message.files.length + " file(s)" : "Nothing to undo",
+        });
         break;
       case "session_started":
         append({ role: "note", text: "New session" });
         break;
       case "turn_end":
-        running = false;
-        pending.clear();
-        turnText = "";
-        notify();
+        finish();
         break;
       case "error":
         append({ role: "error", text: message.message });
-        break;
-      default:
         break;
     }
   }
 
   function receive(text) {
-    buffer += text;
+    buffer += String(text);
     const { lines, rest } = drainLines(buffer);
     buffer = rest;
+    if (buffer.length > maxLineBytes) {
+      void retire();
+      finish();
+      append({ role: "error", text: "Codemonkey sent an oversized protocol line." });
+      buffer = "";
+      return;
+    }
     for (const item of lines) line(item);
   }
 
-  async function start(model) {
-    if (started) return true;
-    generation = Date.now();
-    // The sidecar writes session_started while createSession runs, which is
-    // before agent_start returns, so the listeners are attached first or that
-    // line and any early output are lost.
-    const off = await listen("vekt-agent", (event) => {
-      if (event.payload?.generation === generation) receive(event.payload.text);
-    });
-    const exit = await listen("vekt-agent-exit", (event) => {
-      if (event.payload?.generation !== generation) return;
-      running = false;
-      append({ role: "error", text: `Codemonkey stopped: ${event.payload.reason}` });
-    });
-    pending.clear();
-    pending.set("listeners", [off, exit]);
-    const ok = await invoke("agent_start", { generation, model, workspace }).catch((error) => {
-      append({ role: "error", text: String(error?.message || error) });
-      return false;
-    });
-    if (!ok) {
-      off?.();
-      exit?.();
-      pending.clear();
-      return false;
-    }
-    started = true;
-    return true;
+  async function start(nextModel = model) {
+    if (nextModel) model = nextModel;
+    if (connection) return connection.ready;
+    const c = { generation: nextGeneration(), listeners: [], started: false, requested: false, writes: Promise.resolve() };
+    connection = c;
+    buffer = "";
+    c.ready = (async () => {
+      try {
+        const attach = async (name, handler) => {
+          await bounded(Promise.resolve(listen(name, (event) => {
+            if (connection === c && event.payload?.generation === c.generation)
+              handler(event.payload);
+          })).then((off) => {
+            if (connection === c) c.listeners.push(off);
+            else off?.();
+          }), "Codemonkey event listener timed out.");
+        };
+        await attach("vekt-agent", (payload) => {
+          try { receive(payload.text); }
+          catch (error) {
+            void retire(c);
+            finish();
+            append({ role: "error", text: "Codemonkey protocol error: " + errorText(error) });
+          }
+        });
+        if (connection !== c) return false;
+        await attach("vekt-agent-exit", (payload) => {
+          void retire(c);
+          finish();
+          const stderr = Array.isArray(payload.stderr) ? payload.stderr.join("\n") : payload.stderr;
+          append({
+            role: "error",
+            text: "Codemonkey stopped: " + (payload.reason || "Sidecar exited") +
+              (stderr ? "\n" + stderr : ""),
+          });
+        });
+        if (connection !== c) return false;
+        c.requested = true;
+        // Tauri serializes Result<(), String>::Ok as null, not true.
+        await bounded(invoke("agent_start", { generation: c.generation, model, workspace }),
+          "Codemonkey startup timed out.");
+        if (connection !== c) return false;
+        c.started = true;
+        return true;
+      } catch (error) {
+        if (connection === c) {
+          void retire(c);
+          finish();
+          append({ role: "error", text: errorText(error) });
+        }
+        return false;
+      }
+    })();
+    return c.ready;
   }
 
   async function prompt(text) {
     const clean = String(text || "").trim();
     if (!clean) return;
-    // Silence here is what makes a stuck panel look dead, so a send during a
-    // live turn says why it was ignored instead of returning quietly.
-    if (running) {
+    if (active) {
       append({ role: "note", text: "Codemonkey is still answering the last message" });
-      notify();
       return;
     }
+    let settle;
+    const settled = new Promise((resolve) => { settle = resolve; });
+    const turn = { id: "t" + ++turnSequence, settle };
+    active = turn;
     append({ role: "user", text: clean });
-    running = true;
-    notify();
-    // A rejected write must not leave the panel waiting for a turn that was
-    // never sent: reset the state so the user can send again.
-    if (!(await send({ type: "prompt", text: clean }))) {
-      running = false;
-      notify();
+    armWatchdog();
+    if (!(await Promise.race([start(), settled.then(() => false)])) || active !== turn) return;
+    const sent = await Promise.race([
+      send({ type: "prompt", text: clean, turnId: turn.id }),
+      settled.then(() => false),
+    ]);
+    if (!sent && active === turn) {
+      finish();
+      append({ role: "error", text: "Could not send the Codemonkey prompt." });
     }
   }
 
   async function abort() {
-    if (!running) return;
-    running = false;
-    await send({ type: "abort" });
+    if (!active) return;
+    const turnId = active.id;
+    const c = connection;
+    finish();
     append({ role: "note", text: "Stopped" });
-    notify();
+    if (c?.started) await send({ type: "abort", turnId }, c);
+    else void retire(c);
   }
 
-  const approve = (toolCallId, decision) => send({ type: "approve", toolCallId, decision });
-  const acceptHunks = (toolCallId) => send({ type: "accept_hunks", toolCallId });
-  const rejectHunks = (toolCallId) => send({ type: "reject_hunks", toolCallId });
-  const undo = () => send({ type: "undo" });
-  const setModel = (model) => send({ type: "set_model", model });
-  const newSession = async () => {
+  async function decide(type, toolCallId, decision) {
+    if (!active || !approvals.has(toolCallId)) return false;
+    return send({ type, toolCallId, decision, turnId: active.id });
+  }
+
+  function approve(id, decision) { return decide("approve", id, decision); }
+  function acceptHunks(id) { return decide("accept_hunks", id, "allow"); }
+  function rejectHunks(id) { return decide("reject_hunks", id, "deny"); }
+
+  async function undo() {
+    if (!connection?.started) {
+      append({ role: "note", text: "Nothing to undo" });
+      return false;
+    }
+    return send({ type: "undo" });
+  }
+
+  async function setModel(next) {
+    const c = connection;
+    if (!c) {
+      model = next;
+      return true;
+    }
+    if (!await c.ready || connection !== c) return false;
+    return send({ type: "set_model", model: next }, c);
+  }
+
+  async function newSession() {
+    const c = connection;
     messages.length = 0;
-    notify();
-    await send({ type: "new_session" });
-  };
+    finish();
+    if (c?.started) await send({ type: "new_session" }, c);
+    else void retire(c);
+  }
 
   async function stop() {
-    started = false;
-    running = false;
-    for (const listener of pending.get("listeners") || []) listener?.();
-    pending.clear();
-    await invoke("agent_stop").catch(() => {});
+    const stopping = retire();
+    finish();
+    await stopping;
   }
 
-  return {
-    start,
-    stop,
-    prompt,
-    abort,
-    approve,
-    acceptHunks,
-    rejectHunks,
-    undo,
-    setModel,
-    newSession,
-    receive,
-    messages,
-    isRunning: () => running,
-  };
+  return client;
 }
-

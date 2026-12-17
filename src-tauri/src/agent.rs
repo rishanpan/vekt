@@ -1,30 +1,89 @@
-//! Codemonkey runs as one Node sidecar per workspace. It speaks NDJSON both
-//! ways: the page sends commands, the sidecar reports events, and neither side
-//! needs a frame parser for that.
+//! One NDJSON sidecar per workspace. stdout carries events, stderr carries diagnostics.
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::Mutex,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{sync_channel, SyncSender, TrySendError},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
+const STDERR_LIMIT: usize = 8192;
+
 struct Agent {
     generation: u64,
-    child: Child,
-    stdin: ChildStdin,
+    child: Arc<Mutex<Child>>,
+    sender: SyncSender<String>,
 }
 
 impl Drop for Agent {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
 #[derive(Default)]
-pub struct AgentState(Mutex<Option<Agent>>);
+struct Slot {
+    latest: u64,
+    requested: bool,
+    agent: Option<Agent>,
+}
+
+#[derive(Default)]
+pub struct AgentState(Mutex<Slot>);
+
+struct ExitReport {
+    app: AppHandle,
+    generation: u64,
+    tail: Mutex<Vec<u8>>,
+    stderr_done: AtomicBool,
+    emitted: AtomicBool,
+    key: String,
+}
+
+impl ExitReport {
+    fn record(&self, bytes: &[u8]) {
+        if let Ok(mut tail) = self.tail.lock() {
+            tail.extend_from_slice(bytes);
+            let extra = tail.len().saturating_sub(STDERR_LIMIT);
+            tail.drain(..extra);
+        }
+    }
+
+    fn emit(&self, reason: String) {
+        if self.emitted.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // stdout can close before the stderr reader consumes the final bytes.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while !self.stderr_done.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let text = self.tail.lock()
+            .map(|tail| String::from_utf8_lossy(&tail).into_owned())
+            .unwrap_or_default();
+        let text = if self.key.is_empty() {
+            text
+        } else {
+            text.replace(&self.key, "[redacted]")
+        };
+        let mut lines: Vec<&str> = text.lines().rev().take(12).collect();
+        lines.reverse();
+        let _ = self.app.emit(
+            "vekt-agent-exit",
+            json!({"generation": self.generation, "reason": reason, "stderr": lines}),
+        );
+    }
+}
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -103,61 +162,123 @@ pub async fn agent_start(
     model: String,
 ) -> Result<(), String> {
     let root = super::opened_root(&app, "workspace")?;
-    // The keychain read must not run on the UI thread: without a running secret
-    // service the call blocks on a D-Bus round trip with no answer.
+    let old = {
+        let mut slot = state.0.lock().map_err(err)?;
+        if generation <= slot.latest {
+            return Err("Codemonkey startup was superseded".into());
+        }
+        slot.latest = generation;
+        slot.requested = true;
+        slot.agent.take()
+    };
+    drop(old);
+
     let key = super::secrets::secrets_get("openrouter".into())
         .await
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let mut slot = state.0.lock().map_err(err)?;
-    *slot = None;
+    if slot.latest != generation || !slot.requested {
+        return Err("Codemonkey startup was cancelled".into());
+    }
     let mut command = Command::new(find_node());
     command
         .arg(entry_script(&app)?)
         .env("CODEMONKEY_APP", app_root(&app).to_string_lossy().to_string())
         .env("CODEMONKEY_CWD", root.to_string_lossy().to_string())
         .env("CODEMONKEY_MODEL", model)
-        .env("OPENROUTER_API_KEY", key)
+        .env("OPENROUTER_API_KEY", &key)
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+
     let mut child = command
         .spawn()
-        .map_err(|e| format!("Node.js not found ({e}). Install Node.js and put it on PATH."))?;
-    let stdin = child.stdin.take().ok_or("Missing Codemonkey stdin")?;
-    let stdout = child.stdout.take().ok_or("Missing Codemonkey stdout")?;
-    *slot = Some(Agent {
+        .map_err(|e| format!("Could not start Node.js ({e}). Check the Node.js installation."))?;
+    let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Missing Codemonkey process pipes".into());
+    };
+
+    let child = Arc::new(Mutex::new(child));
+    let (sender, receiver) = sync_channel::<String>(64);
+    let report = Arc::new(ExitReport {
+        app: app.clone(),
         generation,
-        child,
-        stdin,
+        tail: Mutex::new(Vec::new()),
+        stderr_done: AtomicBool::new(false),
+        emitted: AtomicBool::new(false),
+        key,
     });
-    std::thread::spawn(move || {
+
+    let stderr_report = report.clone();
+    thread::spawn(move || {
+        let mut buffer = [0_u8; 4096];
+        loop {
+            match stderr.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => stderr_report.record(&buffer[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        stderr_report.stderr_done.store(true, Ordering::Release);
+    });
+
+    let writer_report = report.clone();
+    thread::spawn(move || {
+        for text in receiver {
+            if let Err(e) = stdin.write_all(text.as_bytes()).and_then(|_| stdin.flush()) {
+                writer_report.emit(format!("Codemonkey stdin failed: {e}"));
+                break;
+            }
+        }
+    });
+
+    let reader_child = child.clone();
+    thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
             let mut line = String::new();
             match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => {
-                    let _ = app.emit(
-                        "vekt-agent-exit",
-                        json!({"generation": generation, "reason": "Codemonkey exited"}),
-                    );
-                    return;
+                Ok(0) => {
+                    let status = reader_child.lock().ok()
+                        .and_then(|mut child| child.try_wait().ok().flatten());
+                    let reason = match status {
+                        Some(status) => format!("Codemonkey exited ({status})"),
+                        None => "Codemonkey stdout closed".to_string(),
+                    };
+                    report.emit(reason);
+                    break;
                 }
                 Ok(_) => {
-                    // A sidecar line is one message; the panel parses it itself.
-                    let _ = app.emit(
+                    if let Err(e) = app.emit(
                         "vekt-agent",
                         json!({"generation": generation, "text": line}),
-                    );
+                    ) {
+                        report.emit(format!("Could not relay Codemonkey output: {e}"));
+                        break;
+                    }
+                }
+                Err(e) => {
+                    report.emit(format!("Codemonkey stdout failed: {e}"));
+                    break;
                 }
             }
         }
     });
+
+    slot.agent = Some(Agent { generation, child, sender });
     Ok(())
 }
 
@@ -168,22 +289,37 @@ pub fn agent_send(
     message: Value,
 ) -> Result<(), String> {
     let mut text = serde_json::to_string(&message).map_err(err)?;
+    if text.len() > 8 * 1024 * 1024 {
+        return Err("Codemonkey command is too large".into());
+    }
     text.push('\n');
-    let mut lock = state.0.lock().map_err(err)?;
-    let agent = lock
-        .as_mut()
-        .filter(|a| a.generation == generation)
+    let slot = state.0.lock().map_err(err)?;
+    let agent = slot.agent.as_ref()
+        .filter(|agent| agent.generation == generation)
         .ok_or("Codemonkey is not running")?;
-    agent
-        .stdin
-        .write_all(text.as_bytes())
-        .and_then(|_| agent.stdin.flush())
-        .map_err(err)
+    // The writer owns stdin. A full pipe must never hold the lifecycle lock.
+    agent.sender.try_send(text).map_err(|error| match error {
+        TrySendError::Full(_) => "Codemonkey command queue is full".to_string(),
+        TrySendError::Disconnected(_) => "Codemonkey stdin is closed".to_string(),
+    })
 }
 
 #[tauri::command]
-pub fn agent_stop(state: State<'_, AgentState>) -> Result<(), String> {
-    let mut lock = state.0.lock().map_err(err)?;
-    *lock = None;
+pub fn agent_stop(
+    state: State<'_, AgentState>,
+    generation: Option<u64>,
+) -> Result<(), String> {
+    let old = {
+        let mut slot = state.0.lock().map_err(err)?;
+        if let Some(generation) = generation {
+            if generation < slot.latest {
+                return Ok(());
+            }
+            slot.latest = generation;
+        }
+        slot.requested = false;
+        slot.agent.take()
+    };
+    drop(old);
     Ok(())
 }
