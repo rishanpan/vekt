@@ -196,6 +196,13 @@ input::placeholder {
   background: var(--accent);
   border-radius: 2px;
 }
+/* The assistant button sits at the foot of the bar, under the views. */
+#activity .agent-toggle {
+  margin-top: auto;
+}
+#activity .agent-toggle + .bottom {
+  margin-top: 0;
+}
 #activity .bottom {
   margin-top: auto;
 }

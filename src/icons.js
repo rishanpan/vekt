@@ -33,6 +33,8 @@ const shapes = {
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
   book: '<path d="M12 5v15M3 4c4 0 7 1 9 3 2-2 5-3 9-3v15c-4 0-7 1-9 3-2-2-5-3-9-3Z"/>',
+  codemonkey:
+    '<path d="M7 4h10a3 3 0 0 1 3 3v1h-3.5a2.5 2.5 0 0 0 0 5H20v3a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z"/><circle cx="8.5" cy="9" r="1"/><circle cx="8.5" cy="14" r="1"/>',
 };
 export const icon = (name) =>
   `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${shapes[name] || shapes.file}</svg>`;

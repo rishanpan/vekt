@@ -290,6 +290,10 @@ function activity() {
       (v === "Settings" ? "bottom" : "");
     $("#activity").append(b);
   }
+  // The assistant is a panel, not a side view, so it sits apart from the views.
+  const agent = ib("codemonkey", "Codemonkey (Ctrl+Shift+K)", () => toggleAgent().catch(fail));
+  agent.className = "agent-toggle" + (agentPanel?.visible ? " active" : "");
+  $("#activity").append(agent);
 }
 function showSide() {
   $("#sidebar").hidden = false;
@@ -2859,6 +2863,7 @@ async function toggleAgent() {
   if (!agentModels.length)
     notify("Add an OpenRouter key in Settings > AI to use Codemonkey");
   agentPanel.toggle();
+  activity();
   persistSession();
 }
 function toggleSide() {
