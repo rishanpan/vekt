@@ -44,7 +44,7 @@ export async function createSession({ root, key, model, emit }) {
     state.registry = registry;
     const resolved = findModel(registry, state.model) || firstModel(registry);
     state.model = resolved.id;
-    const tools = [...readOnlyTools(root), ...fileTools(root, { journal, approvals, emit }), shellTool(root, { approvals, emit })];
+    const tools = [...readOnlyTools(root), ...fileTools(root, review), shellTool(root, { approvals, emit })];
     const created = await createAgentSession({
       cwd: root,
       model: resolved,
@@ -57,6 +57,19 @@ export async function createSession({ root, key, model, emit }) {
     });
     state.session = created.session;
     created.session.subscribe(onEvent);
+  }
+
+  // A write or edit stops here until the panel answers. The snapshot is taken
+  // first: an undo has to be able to put the file back even when the write is
+  // later approved, so the state before this change is what we remember.
+  async function review({ toolCallId, path, before, after, tool }) {
+    // remember() reads the file as it is on disk now. It keeps only the first
+    // version it sees for a path, so a second edit in one turn does not
+    // overwrite the state undo has to return to.
+    await journal.remember(path);
+    emit({ type: "diff_proposed", toolCallId, path, before: before ?? "", after, tool });
+    emit({ type: "awaiting_approval", toolCallId, path, tool });
+    return approvals.ask(toolCallId);
   }
 
   /** Pi's stream events, reduced to what the panel draws. */
