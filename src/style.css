@@ -928,6 +928,246 @@ input::placeholder {
   }
 }
 
+
+/* Codemonkey side panel, mounted after the editor group */
+.agent-panel {
+  width: 420px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--side);
+  position: relative;
+}
+.agent-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 37px;
+  padding: 0 8px 0 12px;
+  flex-shrink: 0;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+}
+.agent-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.agent-model {
+  margin-left: auto;
+  max-width: 190px;
+  height: 24px;
+  font-size: 11px;
+}
+.agent-actions {
+  display: flex;
+  gap: 4px;
+}
+.agent-actions button,
+.agent-close {
+  padding: 3px 7px;
+  font-size: 11px;
+  border-radius: 2px;
+}
+.agent-close {
+  padding: 3px 4px;
+}
+.agent-transcript {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+  padding: 10px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-message p {
+  margin: 0;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.agent-user {
+  align-self: flex-end;
+  max-width: 90%;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--hover, rgba(127, 127, 127, 0.14));
+}
+.agent-notes,
+.agent-note p {
+  color: var(--muted);
+  font-size: 11px;
+}
+.agent-thinking {
+  color: var(--muted);
+  font-style: italic;
+  font-size: 12px;
+}
+.agent-error p {
+  color: var(--danger, #e06c75);
+  font-size: 12px;
+}
+.agent-markdown h1,
+.agent-markdown h2,
+.agent-markdown h3 {
+  font-size: 14px;
+  margin: 8px 0 4px;
+}
+.agent-markdown p {
+  margin: 0 0 6px;
+}
+.agent-markdown ul,
+.agent-markdown ol {
+  margin: 0 0 6px;
+  padding-left: 20px;
+}
+.agent-markdown blockquote {
+  margin: 0 0 6px;
+  padding-left: 9px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+.agent-markdown code {
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  background: var(--hover, rgba(127, 127, 127, 0.16));
+  padding: 1px 4px;
+  border-radius: 2px;
+}
+.agent-markdown .md-code {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  overflow: auto;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.agent-markdown .md-code code {
+  background: none;
+  padding: 0;
+  white-space: pre;
+}
+.agent-markdown .md-code::before {
+  content: attr(data-lang);
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.agent-streaming {
+  white-space: pre-wrap;
+}
+.agent-tool {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 7px 9px;
+  background: var(--chrome);
+  font-size: 11px;
+}
+.agent-tool strong {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.agent-tool-preview,
+.agent-tool-output {
+  margin: 5px 0 0;
+  font-family: var(--mono, monospace);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 140px;
+  overflow: auto;
+}
+.agent-approve {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+.agent-approve span {
+  flex: 1;
+  font-family: var(--mono, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-diffcard {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 8px 9px;
+  font-size: 11px;
+}
+.agent-file {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+.agent-file span {
+  flex: 1;
+  font-family: var(--mono, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-diff {
+  position: absolute;
+  inset: 37px 0 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--side);
+}
+.agent-diffhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+}
+.agent-diffhead span {
+  flex: 1;
+  font-family: var(--mono, monospace);
+}
+.agent-diffbody {
+  flex: 1;
+  min-height: 0;
+}
+.agent-composer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  padding: 8px 10px 10px;
+  background: var(--chrome);
+}
+.agent-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 54px;
+  max-height: 200px;
+  font: inherit;
+  font-size: 12px;
+  padding: 7px 8px;
+  border-radius: 3px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+.agent-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.agent-hint {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--muted);
+}
+
 /* Compact workbench chrome */
 #app {
   display: flex;

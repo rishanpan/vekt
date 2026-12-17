@@ -1,0 +1,293 @@
+// The Codemonkey side panel: the transcript on one side, the composer on the
+// other, and a review step for every change the model proposes. Rendering is
+// batched in an animation frame, because a turn can produce hundreds of deltas
+// and the DOM does not need each one separately.
+import { renderMarkdown } from "./markdown-lite.js";
+
+export function createAgentPanel({ el, icon, monaco, onCommand, models = [], model = "" }) {
+  let client = null;
+  let visible = false;
+  let frame = 0;
+  let activeModel = model;
+  const renderedTokens = new Map();
+  let transcript = null;
+  let diffEditor = null;
+  let input = null;
+
+  const root = el("aside", "agent-panel");
+  root.hidden = true;
+  root.setAttribute("aria-label", "Codemonkey");
+
+  const head = el("div", "agent-head");
+  const title = el("span", "agent-title", "Codemonkey");
+  const modelSelect = el("select", "agent-model");
+  modelSelect.setAttribute("aria-label", "Model");
+  const spill = el("div", "agent-actions");
+  const undoButton = el("button", "", "Undo");
+  undoButton.type = "button";
+  undoButton.title = "Revert the last set of changes";
+  const newButton = el("button", "", "New session");
+  newButton.type = "button";
+  const closeButton = el("button", "agent-close");
+  closeButton.type = "button";
+  closeButton.innerHTML = icon("x");
+  closeButton.setAttribute("aria-label", "Close Codemonkey");
+  spill.append(undoButton, newButton, closeButton);
+  head.append(title, modelSelect, spill);
+
+  transcript = el("div", "agent-transcript");
+  transcript.setAttribute("role", "log");
+
+  const composer = el("div", "agent-composer");
+  input = el("textarea", "agent-input");
+  input.rows = 3;
+  input.placeholder = "Ask Codemonkey to change something in this folder";
+  input.setAttribute("aria-label", "Message Codemonkey");
+  const buttons = el("div", "agent-buttons");
+  const sendButton = el("button", "primary", "Send");
+  sendButton.type = "button";
+  const stopButton = el("button", "", "Stop");
+  stopButton.type = "button";
+  stopButton.disabled = true;
+  const hint = el("span", "agent-hint", "Enter to send, Shift+Enter for a new line");
+  buttons.append(sendButton, stopButton, hint);
+  composer.append(input, buttons);
+  root.append(head, transcript, composer);
+
+  const diffHost = el("div", "agent-diff");
+  diffHost.hidden = true;
+
+  function setModels(list, current) {
+    modelSelect.replaceChildren();
+    for (const entry of list) {
+      const option = el("option", "", entry.name || entry.id);
+      option.value = entry.id;
+      option.title = entry.context ? `${entry.id} · ${entry.context} token window` : entry.id;
+      modelSelect.append(option);
+    }
+    if (current) modelSelect.value = current;
+  }
+  setModels(models, activeModel);
+
+  /** Only the words that changed since the last paint are re-rendered. */
+  function paint() {
+    frame = 0;
+    const messages = client?.messages || [];
+    transcript.replaceChildren();
+    for (const message of messages) {
+      if (message.role === "tool") {
+        transcript.append(toolCard(message));
+        continue;
+      }
+      if (message.role === "diff") {
+        transcript.append(diffCard(message));
+        continue;
+      }
+      const row = el("div", `agent-message agent-${message.role}`);
+      if (message.role === "user") row.append(el("p", "", message.text));
+      else if (message.role === "thinking")
+        row.append(el("p", "agent-thinking", message.text.slice(-400)));
+      else if (message.role === "note") row.append(el("p", "agent-note", message.text));
+      else if (message.role === "error") row.append(el("p", "agent-error", message.text));
+      else {
+        const body = el("div", "agent-markdown");
+        const previous = renderedTokens.get(message.id) || 0;
+        const text = message.text;
+        const stable = text.slice(0, Math.max(previous, lastCompleteLine(text)));
+        const tail = text.slice(stable.length);
+        body.innerHTML = renderMarkdown(stable) + (tail ? `<p class="agent-streaming">${escapeTail(tail)}</p>` : "");
+        renderedTokens.set(message.id, stable.length);
+        row.append(body);
+      }
+      transcript.append(row);
+    }
+    transcript.scrollTop = transcript.scrollHeight;
+  }
+
+  // Only whole lines are rendered as markdown; the growing last line stays text.
+  function lastCompleteLine(text) {
+    const at = text.lastIndexOf("\n");
+    return at < 0 ? 0 : at + 1;
+  }
+
+  const escapeTail = (text) =>
+    text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  function toolCard(message) {
+    const card = el("div", "agent-tool");
+    card.append(el("strong", "", message.title));
+    const preview = previewOf(message.args);
+    if (preview) card.append(el("pre", "agent-tool-preview", preview));
+    if (message.output) card.append(el("pre", "agent-tool-output", message.output.slice(-1200)));
+    if (message.approval) {
+      const row = el("div", "agent-approve");
+      row.append(
+        el("span", "", message.approval.command ? `Run: ${message.approval.command}` : "Write files?"),
+      );
+      const allow = el("button", "primary", "Allow");
+      allow.type = "button";
+      allow.onclick = () => client?.approve(message.approval.toolCallId, "allow");
+      const deny = el("button", "", "Deny");
+      deny.type = "button";
+      deny.onclick = () => client?.approve(message.approval.toolCallId, "deny");
+      row.append(allow, deny);
+      card.append(row);
+    }
+    if (message.done) card.classList.add("done");
+    return card;
+  }
+
+  function previewOf(args) {
+    if (!args) return "";
+    if (typeof args === "string") return args.slice(0, 160);
+    if (args.command) return String(args.command).slice(0, 160);
+    const text = Object.entries(args)
+      .map(([key, value]) => `${key}: ${typeof value === "string" ? value.split("\n")[0] : JSON.stringify(value)}`)
+      .join("\n");
+    return text.slice(0, 160);
+  }
+
+  function diffCard(message) {
+    const card = el("div", "agent-diffcard");
+    card.append(el("strong", "", message.text || "Proposed change"));
+    for (const file of message.files || []) {
+      const row = el("div", "agent-file");
+      row.append(el("span", "", file.path));
+      const view = el("button", "", "View");
+      view.type = "button";
+      view.onclick = () => showDiff(file);
+      const accept = el("button", "primary", "Accept");
+      accept.type = "button";
+      accept.onclick = () => client?.acceptHunks(message.toolCallId);
+      const reject = el("button", "", "Reject");
+      reject.type = "button";
+      reject.onclick = () => client?.rejectHunks(message.toolCallId);
+      row.append(view, accept, reject);
+      card.append(row);
+    }
+    const all = el("button", "", "Accept all files");
+    all.type = "button";
+    all.onclick = () => client?.acceptHunks(message.toolCallId);
+    card.append(all);
+    return card;
+  }
+
+  /** The changed file beside its previous text, read only on the left. */
+  function showDiff(file) {
+    root.append(diffHost);
+    diffHost.hidden = false;
+    diffHost.replaceChildren();
+    const bar = el("div", "agent-diffhead");
+    bar.append(el("span", "", file.path));
+    const close = el("button", "", "Close");
+    close.type = "button";
+    close.onclick = () => {
+      diffHost.hidden = true;
+      diffHost.replaceChildren();
+    };
+    bar.append(close);
+    const host = el("div", "agent-diffbody");
+    diffHost.append(bar, host);
+    diffEditor?.dispose();
+    const language = languageFor(file.path);
+    const before = monaco.editor.createModel(String(file.before ?? ""), language);
+    const after = monaco.editor.createModel(String(file.after ?? ""), language);
+    diffEditor = monaco.editor.createDiffEditor(host, {
+      readOnly: true,
+      renderSideBySide: false,
+      minimap: { enabled: false },
+      automaticLayout: true,
+    });
+    diffEditor.setModel({ original: before, modified: after });
+  }
+
+  const languageFor = (path) => {
+    const name = String(path).split(/[\\/]/).pop() || "";
+    const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+    return (
+      { py: "python", ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript", rs: "rust", go: "go", c: "c", h: "c", cpp: "cpp", json: "json", css: "css", html: "html", md: "markdown" }[
+        extension
+      ] || "plaintext"
+    );
+  };
+
+  function schedule() {
+    if (frame) return;
+    frame = requestAnimationFrame(paint);
+  }
+
+  const onClient = () => schedule();
+
+  function setClient(next) {
+    client = next;
+    client.onChange = onClient;
+    setModels(models, activeModel);
+    schedule();
+  }
+
+  async function submit() {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    await onCommand("send", text);
+    stopButton.disabled = !client?.isRunning();
+    schedule();
+  }
+
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      submit().catch(() => {});
+    }
+  });
+
+  sendButton.onclick = () => submit().catch(() => {});
+  stopButton.onclick = () => onCommand("stop");
+  undoButton.onclick = () => onCommand("undo");
+  newButton.onclick = () => onCommand("new-session");
+  closeButton.onclick = () => hide();
+  modelSelect.onchange = () => {
+    activeModel = modelSelect.value;
+    onCommand("model", activeModel);
+  };
+
+  return {
+    root,
+    setClient,
+    setModels(list, current) {
+      models = list;
+      if (current) activeModel = current;
+      setModels(list, activeModel);
+    },
+    setRunning(running) {
+      stopButton.disabled = !running;
+      sendButton.disabled = running;
+      if (!running) input.focus();
+    },
+    show() {
+      if (visible) return;
+      visible = true;
+      root.hidden = false;
+      schedule();
+      input.focus();
+    },
+    hide() {
+      if (!visible) return;
+      visible = false;
+      root.hidden = true;
+      diffHost.hidden = true;
+      diffHost.replaceChildren();
+      diffEditor?.dispose();
+      diffEditor = null;
+      onCommand("closed");
+    },
+    toggle() {
+      if (visible) this.hide();
+      else this.show();
+    },
+    get visible() {
+      return visible;
+    },
+    render: schedule,
+  };
+}

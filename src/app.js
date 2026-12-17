@@ -107,6 +107,9 @@ let outlineTimer,
   /* eslint-disable-next-line prefer-const */
   extensionKeys = new Map(),
   extensionBridge,
+  agentPanel,
+  agentClient,
+  agentModels = [],
   extensionCommands = [],
   extensionItems = new Map(),
   attachingClients = null,
@@ -727,6 +730,8 @@ async function openWorkspace(path, { restore = false } = {}) {
     await extensionBridge?.stop();
     extensionBridge = null;
     extensionCommands = [];
+    await agentClient?.stop();
+    agentClient = null;
     const next = await invoke("workspace_open", { path }); // commit native root before discarding tabs
     closeSplit();
     hideSettings();
@@ -1308,7 +1313,12 @@ async function setupNative() {
       }
       persistSession();
       closing = true;
-      await Promise.allSettled([languageClients?.dispose(), terminalBridge?.stop()]);
+      await Promise.allSettled([
+        languageClients?.dispose(),
+        extensionBridge?.stop(),
+        agentClient?.stop(),
+        terminalBridge?.stop(),
+      ]);
       await win.destroy();
     } catch (e) {
       closing = false;
@@ -2739,6 +2749,7 @@ let commands = [
   ["Editor: Go to Line", () => editor?.trigger("vekt", "editor.action.gotoLine", null), "Ctrl+G"],
   ["Preferences: Settings", () => setView("Settings"), "Ctrl+,"],
   ["Extensions: Import VSIX / theme", () => $("#import-file").click(), ""],
+  ["View: Codemonkey", toggleAgent, "Ctrl+Shift+K"],
   ...extensionCommands.map((command) => [
     `Extension: ${command.title}`,
     () => runExtensionCommand(command.id),
@@ -2747,6 +2758,67 @@ let commands = [
   ["File: Open File", chooseFiles, "Ctrl+O"],
   ...Object.keys(themes).map((t) => ["Theme: " + t, () => setTheme(t), ""]),
 ];
+/** Codemonkey: the panel, its sidecar, and the commands the two share. */
+async function ensureAgent() {
+  if (!native) return null;
+  if (agentClient) return agentClient;
+  if (startingAgent) return startingAgent;
+  startingAgent = (async () => {
+    const { createAgentClient } = await import("./agent-client.js");
+    const { listen } = await import("@tauri-apps/api/event");
+    agentModels = await invoke("ai_agent_models").catch(() => []);
+    const chosen = settings["ai.codemonkeyModel"] || agentModels[0]?.id || "";
+    if (!agentPanel) {
+      const { createAgentPanel } = await import("./agent-panel.js");
+      agentPanel = createAgentPanel({
+        el,
+        icon,
+        monaco: editorAPI.monaco,
+        models: agentModels,
+        model: chosen,
+        onCommand: agentCommand,
+      });
+      $("#editor-group").after(agentPanel.root);
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && agentPanel?.visible) agentPanel.hide();
+      });
+    }
+    agentClient = createAgentClient({
+      invoke,
+      listen,
+      workspace: root,
+      onChange: ({ running }) => agentPanel?.setRunning(running),
+    });
+    agentPanel.setClient(agentClient);
+    await agentClient.start(chosen);
+    return agentClient;
+  })().finally(() => {
+    startingAgent = null;
+  });
+  return startingAgent;
+}
+let startingAgent = null;
+async function agentCommand(action, value) {
+  const client = await ensureAgent();
+  if (!client) return;
+  if (action === "send") await client.prompt(value);
+  else if (action === "stop") await client.abort();
+  else if (action === "undo") await client.undo();
+  else if (action === "new-session") await client.newSession();
+  else if (action === "model") {
+    settings["ai.codemonkeyModel"] = value;
+    settingsSave();
+    await client.setModel(value);
+  }
+}
+async function toggleAgent() {
+  const client = await ensureAgent();
+  if (!client) return;
+  if (!agentModels.length)
+    notify("Add an OpenRouter key in Settings > AI to use Codemonkey");
+  agentPanel.toggle();
+  persistSession();
+}
 function toggleSide() {
   let hide = !$("#sidebar").hidden;
   $("#sidebar").hidden = hide;
@@ -3057,6 +3129,7 @@ window.addEventListener(
     else if (mod && e.shiftKey && k === "f") fn = () => setView("Search");
     else if (mod && e.shiftKey && k === "g") fn = () => setView("Source Control");
     else if (mod && e.shiftKey && k === "x") fn = () => setView("Extensions");
+    else if (mod && e.shiftKey && k === "k") fn = toggleAgent;
     else if (mod && k === "`") fn = () => showPanel("Terminal");
     else if (mod && k === ",") fn = () => setView("Settings");
     else if (k === "f5") fn = runActive;
