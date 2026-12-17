@@ -1351,6 +1351,20 @@ input::placeholder {
   fill: currentColor;
   stroke-width: 1.2;
 }
+.ext-status {
+  display: flex;
+  gap: 4px;
+  padding: 0 4px;
+  min-width: 0;
+}
+.ext-status button {
+  padding: 0 5px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--hover, rgba(127, 127, 127, 0.16));
+  color: var(--fg);
+  font-size: 11px;
+}
 #server-status {
   max-width: 180px;
   overflow: hidden;
@@ -1646,7 +1660,21 @@ input::placeholder {
     grid-template-columns: 140px minmax(0, 1fr);
     gap: 20px;
   }
-  #server-status {
+  .ext-status {
+  display: flex;
+  gap: 4px;
+  padding: 0 4px;
+  min-width: 0;
+}
+.ext-status button {
+  padding: 0 5px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--hover, rgba(127, 127, 127, 0.16));
+  color: var(--fg);
+  font-size: 11px;
+}
+#server-status {
     max-width: 120px;
   }
   .settings-link {
