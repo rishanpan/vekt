@@ -6,6 +6,13 @@ import { createJournal } from "./journal.js";
 import { createApprovals } from "./approvals.js";
 import { fileTools, readOnlyTools, shellTool } from "./tools.js";
 
+// The model Rishan picked for Codemonkey. It is newer than the catalogue
+// bundled with the agent library, so the registry cannot resolve it and it is
+// passed through as an OpenRouter id instead. The template below mirrors the
+// most recent DeepSeek entry in the catalogue, which shares its transport.
+const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
+const TEMPLATE_MODEL = "deepseek/deepseek-v4-flash";
+
 // The registry orders its entries, so the first OpenRouter entry is a stable
 // pick that the bundled catalogue can always satisfy. Entries priced below zero
 // are routers or placeholders, not a concrete model to send work to.
@@ -22,18 +29,40 @@ function firstModel(registry) {
   return models[0];
 }
 
+/**
+ * Builds a model the bundled catalogue has never heard of from one it has.
+ * The transport, base URL and limits come from the template; only the id and
+ * name change, which is all OpenRouter needs to route the request.
+ */
+function throughTemplate(registry, id, templateId) {
+  const template = listedModels(registry).find((m) => m.id === templateId) || firstModel(registry);
+  return { ...template, id, name: id };
+}
+
 function findModel(registry, id) {
   const wanted = String(id || "").replace(/^openrouter\//, "");
   if (!wanted) return null;
   return listedModels(registry).find((m) => m.id === wanted) || null;
 }
 
+/**
+ * Resolves the id to a model object. A known id comes from the catalogue;
+ * anything else is passed through as an OpenRouter id, so a model that is new
+ * to the catalogue still works. Only an empty id falls back to the first
+ * listed model.
+ */
+function resolveModel(registry, id) {
+  const wanted = String(id || "").replace(/^openrouter\//, "");
+  if (!wanted) return firstModel(registry);
+  return findModel(registry, wanted) || throughTemplate(registry, wanted, TEMPLATE_MODEL);
+}
+
 export async function createSession({ root, key, model, emit }) {
   const journal = createJournal();
   const approvals = createApprovals();
-  // No vendor default: the model comes from the caller, the environment, or
-  // whatever OpenRouter lists first, which keeps the choice in the catalogue.
-  const state = { model: model || firstModel().id, session: null, running: false, registry: null };
+  // The caller or CODEMONKEY_MODEL wins; otherwise the default above. An id the
+  // catalogue has not shipped yet is passed through rather than replaced.
+  const state = { model: model || DEFAULT_MODEL, session: null, running: false, registry: null };
 
   async function open() {
     const auth = AuthStorage.inMemory();
@@ -42,7 +71,7 @@ export async function createSession({ root, key, model, emit }) {
     // refresh() only reloads models from disk; the catalogue is built in.
     registry.refresh();
     state.registry = registry;
-    const resolved = findModel(registry, state.model) || firstModel(registry);
+    const resolved = resolveModel(registry, state.model);
     state.model = resolved.id;
     const tools = [...readOnlyTools(root), ...fileTools(root, review), shellTool(root, { approvals, emit })];
     const created = await createAgentSession({
@@ -140,7 +169,7 @@ export async function createSession({ root, key, model, emit }) {
 
   async function setModel(id) {
     state.model = String(id || "").replace(/^openrouter\//, "");
-    const next = state.registry ? findModel(state.registry, state.model) || firstModel(state.registry) : firstModel();
+    const next = state.registry ? resolveModel(state.registry, state.model) : resolveModel(null, state.model);
     state.model = next.id;
     if (state.session) await state.session.setModel(next);
     emit({ type: "model_set", model: state.model });
