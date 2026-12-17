@@ -39,6 +39,12 @@ async function main() {
 
   const input = createInterface({ input: process.stdin });
   // One command at a time keeps approvals and diffs in the order the panel sent them.
+  // Prompt, model, session changes and undo are serialised: two turns must not
+  // overlap, and undo must not restore a file while a write is in flight.
+  // Approvals deliberately do not queue: they arrive while a turn is awaiting
+  // the tool that needs them, so waiting behind that turn would hold the
+  // answer until the approval timed out. Abort has to reach a running turn.
+  const parallel = new Set(["approve", "accept_hunks", "reject_hunks", "abort"]);
   let chain = Promise.resolve();
   input.on("line", (line) => {
     const text = line.trim();
@@ -50,7 +56,9 @@ async function main() {
       emit({ type: "error", message: `Unknown command ${command?.type}` });
       return;
     }
-    chain = chain.then(() => run(command)).catch((error) => emit(message(error)));
+    const failed = (error) => emit(message(error));
+    if (parallel.has(command.type)) Promise.resolve().then(() => run(command)).catch(failed);
+    else chain = chain.then(() => run(command)).catch(failed);
   });
   input.on("close", () => {
     agent.dispose();
