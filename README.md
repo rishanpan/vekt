@@ -40,7 +40,7 @@ VS Code is great, but it's built on [Electron](https://code.visualstudio.com/doc
 
 I measured both on the same machine with the same small Rust project open:
 
-| | **Vekt 0.1.4** | **VS Code 1.151.0** |
+| | **Vekt 0.1.5** | **VS Code 1.151.0** |
 |---|---|---|
 | Windows installer | **11.0 MB** (NSIS) | — |
 | Linux package (.deb) | **13.6 MiB** | 251 MiB |
@@ -76,8 +76,8 @@ Vekt ships with 7 built-in themes: VEKT Dark (the default), Dark Classic, Darcul
 
 Grab the latest build from [Releases](https://github.com/rishanpan/vekt/releases/latest):
 
-- **Windows 10/11**: `Vekt_0.1.4_x64-setup.exe` (needs WebView2, which Windows 11 already has)
-- **Debian/Ubuntu**: `sudo apt install ./Vekt_0.1.4_amd64.deb`
+- **Windows 10/11**: `Vekt_0.1.5_x64-setup.exe` (needs WebView2, which Windows 11 already has)
+- **Debian/Ubuntu**: `sudo apt install ./Vekt_0.1.5_amd64.deb`
 
 Python IntelliSense needs Node.js on your PATH (Pyright runs on Node), and Python itself if you want to run Python files.
 

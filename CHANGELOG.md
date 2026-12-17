@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.5
+- Fixed Python completions: Vekt told Pyright it supports workspace folders, which made Pyright stall and never answer, so no suggestions appeared
+- Word-based suggestions are on as a fallback, and the status bar says why the Python language server is not running
+- The Windows installer uses the Vekt icon and branded sidebar and header images, and the app is named "Vekt"
+- The icon.ico now includes 20x20 and 40x40 sizes
+- Extensions panel lists colour themes and icon themes first, shows real icons, and installs themes and icon themes; extensions that run code are marked "Not supported in Vekt (runs code)"
+- Rename (F2), New file and New folder use an inline input in the explorer; confirm and prompt dialogs are themed
+- The trash folder is now .vekt-trash and is hidden from the explorer
+
 ## 0.1.4
 - Material icon theme is now the default
 - Linux and macOS: the terminal shell picker, tabs and Terminal menu list the real shells (your login shell first, then any installed bash, zsh, fish and sh) instead of "PowerShell" and "Command Prompt"
