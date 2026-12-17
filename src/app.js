@@ -1027,6 +1027,22 @@ function addAiSettings(add) {
     applyInlineCompletion().catch(() => {});
   });
 }
+/** Settings rows share one small vocabulary of controls. */
+function settingsControls(fail) {
+  return {
+    select: (name, values, value, fn) => field("", values, value, fn),
+    toggle: (name, value, fn) => {
+      const label = el("label", "setting-check");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = value;
+      input.setAttribute("aria-label", name);
+      input.onchange = () => Promise.resolve(fn(input.checked)).catch(fail);
+      label.append(input, document.createTextNode("Enabled"));
+      return label;
+    },
+  };
+}
 function showSettings() {
   settingsOpen = true;
   activity();
@@ -1055,6 +1071,8 @@ function showSettings() {
   nav.setAttribute("aria-label", "Settings categories");
   layout.append(nav, groups);
   wrap.append(title, search, toolbar, layout);
+  // Declared before the first group, which already uses both of them.
+  const { select, toggle } = settingsControls(fail);
   const add = (heading, items) => {
     let section = el("section", "settings-group");
     section.append(el("h2", "", heading));
@@ -1080,17 +1098,6 @@ function showSettings() {
     }
     groups.append(section);
   };
-  const select = (name, values, value, fn) => field("", values, value, fn),
-    toggle = (name, value, fn) => {
-      const label = el("label", "setting-check");
-      const input = el("input");
-      input.type = "checkbox";
-      input.checked = value;
-      input.setAttribute("aria-label", name);
-      input.onchange = () => Promise.resolve(fn(input.checked)).catch(fail);
-      label.append(input, document.createTextNode("Enabled"));
-      return label;
-    };
   add("Text Editor", [
     [
       "Font Size",
