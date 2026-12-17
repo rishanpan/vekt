@@ -196,14 +196,17 @@ input::placeholder {
   background: var(--accent);
   border-radius: 2px;
 }
-/* The assistant button sits at the foot of the bar, under the views. */
+/* The assistant button and the gear form one foot block, so the free space
+   collects above them instead of splitting between them. */
 #activity .agent-toggle {
   margin-top: auto;
 }
-#activity .agent-toggle + .bottom {
+#activity .agent-toggle + .bottom,
+#activity .bottom {
   margin-top: 0;
 }
-#activity .bottom {
+/* With no assistant button present the gear still has to reach the foot. */
+#activity > .bottom:first-child {
   margin-top: auto;
 }
 #sidebar {
