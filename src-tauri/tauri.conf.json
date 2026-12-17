@@ -39,7 +39,8 @@
     ],
     "resources": [
       "resources/pyright/",
-      "resources/lsp/"
+      "resources/lsp/",
+      "resources/ext-host/"
     ],
     "windows": {
       "nsis": {

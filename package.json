@@ -7,22 +7,23 @@
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "npm run check:deps && vite build",
     "tauri": "tauri",
-    "postinstall": "node scripts/prepare-icons.mjs && node scripts/prepare-pyright.mjs && node scripts/prepare-lsp.mjs",
+    "postinstall": "node scripts/prepare-icons.mjs && node scripts/prepare-pyright.mjs && node scripts/prepare-lsp.mjs && node scripts/prepare-ext-host.mjs",
     "test": "node --test tests/*.test.js",
     "check:deps": "node scripts/check-deps.mjs"
   },
   "dependencies": {
+    "@mariozechner/pi-coding-agent": "0.73.1",
     "@tauri-apps/api": "^2.0.0",
     "@tauri-apps/plugin-dialog": "^2.0.0",
-    "monaco-editor": "0.55.1",
-    "@xterm/xterm": "^5.5.0",
     "@xterm/addon-fit": "^0.10.0",
-    "material-icon-theme": "^5.40.0",
-    "pdfjs-dist": "^4.10.38",
+    "@xterm/xterm": "^5.5.0",
     "fflate": "^0.8.2",
+    "material-icon-theme": "^5.40.0",
+    "monaco-editor": "0.55.1",
+    "pdfjs-dist": "^4.10.38",
     "pyright": "1.1.407",
     "shiki": "3.22.0",
-    "@mariozechner/pi-coding-agent": "0.73.1"
+    "vscode-jsonrpc": "^9.0.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
