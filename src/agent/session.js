@@ -2,22 +2,38 @@
 // Pi coding agent; the parts that touch the disk are ours, because every write
 // and every command has to pass the panel first.
 import { AuthStorage, ModelRegistry, SessionManager, createAgentSession } from "@mariozechner/pi-coding-agent";
-import { getModel } from "@mariozechner/pi-ai";
 import { createJournal } from "./journal.js";
 import { createApprovals } from "./approvals.js";
 import { fileTools, readOnlyTools, shellTool } from "./tools.js";
 
-const DEFAULT_MODEL = "anthropic/claude-sonnet-4.5";
+// The registry orders its entries, so the first OpenRouter entry is a stable
+// pick that the bundled catalogue can always satisfy. Entries priced below zero
+// are routers or placeholders, not a concrete model to send work to.
+function listedModels(registry) {
+  const own = registry || ModelRegistry.inMemory(AuthStorage.inMemory());
+  const models = own.getAll().filter((m) => !(m.cost?.input < 0));
+  const openrouter = models.filter((m) => m.provider === "openrouter");
+  return openrouter.length ? openrouter : models;
+}
+
+function firstModel(registry) {
+  const models = listedModels(registry);
+  if (!models.length) throw new Error("No model is available for Codemonkey.");
+  return models[0];
+}
+
+function findModel(registry, id) {
+  const wanted = String(id || "").replace(/^openrouter\//, "");
+  if (!wanted) return null;
+  return listedModels(registry).find((m) => m.id === wanted) || null;
+}
 
 export async function createSession({ root, key, model, emit }) {
   const journal = createJournal();
   const approvals = createApprovals();
-  const state = { model: model || DEFAULT_MODEL, session: null, running: false };
-
-  function resolveModel(id) {
-    const wanted = String(id || DEFAULT_MODEL).replace(/^openrouter\//, "");
-    return getModel("openrouter", wanted) || getModel("openrouter", DEFAULT_MODEL);
-  }
+  // No vendor default: the model comes from the caller, the environment, or
+  // whatever OpenRouter lists first, which keeps the choice in the catalogue.
+  const state = { model: model || firstModel().id, session: null, running: false, registry: null };
 
   async function open() {
     const auth = AuthStorage.inMemory();
@@ -25,14 +41,16 @@ export async function createSession({ root, key, model, emit }) {
     const registry = ModelRegistry.inMemory(auth);
     // refresh() only reloads models from disk; the catalogue is built in.
     registry.refresh();
-    const resolved = registry.find("openrouter", state.model.replace(/^openrouter\//, "")) || resolveModel(state.model);
+    state.registry = registry;
+    const resolved = findModel(registry, state.model) || firstModel(registry);
+    state.model = resolved.id;
     const tools = [...readOnlyTools(root), ...fileTools(root, { journal, approvals, emit }), shellTool(root, { approvals, emit })];
     const created = await createAgentSession({
       cwd: root,
       model: resolved,
       authStorage: auth,
       modelRegistry: registry,
-      sessionManager: SessionManager.inMemory(root),
+      sessionManager: SessionManager.inMemory(),
       // Only our wrappers are offered to the model, so nothing can write unchecked.
       noTools: "all",
       customTools: tools,
@@ -108,9 +126,10 @@ export async function createSession({ root, key, model, emit }) {
   }
 
   async function setModel(id) {
-    state.model = String(id || DEFAULT_MODEL).replace(/^openrouter\//, "");
-    const next = resolveModel(state.model);
-    if (state.session && next) await state.session.setModel(next);
+    state.model = String(id || "").replace(/^openrouter\//, "");
+    const next = state.registry ? findModel(state.registry, state.model) || firstModel(state.registry) : firstModel();
+    state.model = next.id;
+    if (state.session) await state.session.setModel(next);
     emit({ type: "model_set", model: state.model });
   }
 
