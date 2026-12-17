@@ -79,6 +79,9 @@ export function createAiSettings({ el, invoke, fail, settings, settingsSave, not
       models = [];
       modelsError = e?.message || String(e);
     }
+    // The rebuild runs after this returns, so the page that asked for the
+    // models is not replaced while it is still being built.
+    await Promise.resolve();
     onModels?.(models, modelsError);
     return models;
   }
@@ -187,6 +190,8 @@ export function createAiSettings({ el, invoke, fail, settings, settingsSave, not
     modelsEditor,
     async start() {
       const s = el("div", "ai-key-status");
+      // keyEditor() reads `status` before this resolves, so the node exists first.
+      status = s;
       try {
         const info = await invoke("ai_status", { name: KEY_NAME });
         s.textContent = describeKeyStatus({ present: info.present, last4: info.last4 });
@@ -194,7 +199,6 @@ export function createAiSettings({ el, invoke, fail, settings, settingsSave, not
       } catch (e) {
         s.textContent = "Not saved";
       }
-      status = s;
       return status;
     },
   };

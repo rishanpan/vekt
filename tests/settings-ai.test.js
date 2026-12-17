@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sortModels, priceLabel, mergeSavedModels } from "../src/settings-ai.js";
+import { sortModels, priceLabel, mergeSavedModels, createAiSettings } from "../src/settings-ai.js";
 
 const model = (id, prompt, completion, name = "") => ({
   id,
@@ -55,4 +55,48 @@ test("a saved model missing from the listing stays selectable", () => {
     ["retired-model", "live"],
   );
   assert.equal(mergeSavedModels([model("live", 0, 0)], [null]).length, 1);
+});
+
+test("the model selects are filled once the key is known", async () => {
+  // A minimal element factory, enough for the selects and their labels.
+  const el = (tag, cls, text) => {
+    const node = {
+      tag,
+      className: cls || "",
+      children: [],
+      textContent: text || "",
+      value: "",
+      append(...kids) {
+        this.children.push(...kids);
+      },
+      setAttribute() {},
+    };
+    return node;
+  };
+  const saved = [{ id: "deepseek/deepseek-v4.1-flash-1017", name: "DeepSeek", prompt: "0", completion: "0" }];
+  const invoke = async (name) => {
+    if (name === "ai_status") return { present: true, last4: "ead9" };
+    if (name === "ai_models") return saved;
+    throw Error("unexpected " + name);
+  };
+  const panel = createAiSettings({
+    el,
+    invoke,
+    fail: (e) => {
+      throw e;
+    },
+    settings: {},
+    settingsSave() {},
+    notify() {},
+  });
+  // keyEditor() and modelsEditor() are built before start() resolves, as app.js does.
+  panel.keyEditor();
+  const editor = panel.modelsEditor();
+  await panel.start();
+  const rebuilt = panel.modelsEditor();
+  const options = rebuilt.children[0].children[0].children;
+  assert.equal(options.length, 1);
+  assert.equal(options[0].value, "deepseek/deepseek-v4.1-flash-1017");
+  // The pre-start copy keeps the prompt rather than rendering an empty select.
+  assert.equal(editor.children[0].children[0].children[0].textContent, "Save a key to load models");
 });
