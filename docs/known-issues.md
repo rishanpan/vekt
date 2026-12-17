@@ -1,6 +1,6 @@
 # Known issues
 
-Things I know about in 0.1.4. If you hit something else, please open an issue.
+Things I know about in 0.1.5. If you hit something else, please open an issue.
 
 - **The Windows installer isn't code-signed.** Windows SmartScreen may show a warning the first time you run it. Check the SHA256 in the release notes if you want to be sure you got the right file.
 - **Python is the only language with IntelliSense.** The bundled Pyright server gives diagnostics, hover, go-to-definition and rename for Python. Other languages get syntax highlighting, but no completions or diagnostics from a language server.
