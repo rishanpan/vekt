@@ -1,164 +1,473 @@
-//! Spawns the bundled Pyright language server for Python files.
+//! Language servers, one child process per language, all speaking LSP over
+//! stdio. The frontend decides which program to run and this side only guards
+//! the workspace, the frame size and process lifetime.
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    collections::HashMap,
+    io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::Mutex,
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    thread,
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
+
+const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;
+const MAX_HEADER_SIZE: usize = 8 * 1024;
+
+/// Bundled servers are Node scripts started by the built-in runtime; anything
+/// else has to be on PATH, which is what the status bar reports as missing.
+const LANGUAGES: &[&str] = &[
+  "python",
+  "typescript",
+  "javascript",
+  "html",
+  "css",
+  "json",
+  "rust",
+  "c",
+  "cpp",
+  "go",
+];
+
 struct Server {
-    child: Child,
-    stdin: ChildStdin,
-    generation: u64,
+  generation: String,
+  child: Mutex<Child>,
+  stdin: Mutex<ChildStdin>,
 }
-#[derive(Default)]
-pub struct LspState(Mutex<Option<Server>>);
+
+impl Server {
+  fn terminate(&self) {
+    let mut child = lock(&self.child);
+    let _ = child.kill();
+    let _ = child.wait();
+  }
+
+  fn running(&self) -> bool {
+    matches!(lock(&self.child).try_wait(), Ok(None))
+  }
+
+  fn send(&self, bytes: &[u8]) -> Result<(), String> {
+    let mut stdin = lock(&self.stdin);
+    write!(stdin, "Content-Length: {}\r\n\r\n", bytes.len()).map_err(err)?;
+    stdin.write_all(bytes).and_then(|_| stdin.flush()).map_err(err)
+  }
+}
+
 impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+  fn drop(&mut self) {
+    self.terminate();
+  }
 }
+
+#[derive(Default)]
+struct Registry {
+  servers: HashMap<String, Arc<Server>>,
+  shutting_down: bool,
+}
+
+#[derive(Default)]
+pub struct LspState {
+  registry: Arc<Mutex<Registry>>,
+}
+
 fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
+  e.to_string()
 }
-/// Locate Node.js: PATH first, then the usual Windows install folders, because a
-/// desktop app started from the Start menu can inherit a PATH without Node.
+
+/// A poisoned lock only means another thread panicked while holding it; the
+/// registry itself has no invariant that a panic can leave half applied.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+  mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn known_language(lang: &str) -> Result<(), String> {
+  if LANGUAGES.contains(&lang) {
+    Ok(())
+  } else {
+    Err("Unknown language for a language server".into())
+  }
+}
+
+fn valid_generation(generation: &str) -> bool {
+  !generation.is_empty()
+    && generation.len() <= 64
+    && generation.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A server may only run inside the folder the user opened.
+fn workspace_directory(app: &AppHandle, cwd: &str) -> Result<PathBuf, String> {
+  let root = super::opened_root(app, "workspace")?;
+  let directory = PathBuf::from(cwd).canonicalize().map_err(err)?;
+  if !directory.starts_with(&root) || !directory.is_dir() {
+    return Err("Language server folder is outside the open workspace".into());
+  }
+  Ok(directory)
+}
+
 fn find_node() -> PathBuf {
-    let exe = if cfg!(windows) { "node.exe" } else { "node" };
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(exe);
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
+  let exe = if cfg!(windows) { "node.exe" } else { "node" };
+  if let Some(paths) = std::env::var_os("PATH") {
+    for dir in std::env::split_paths(&paths) {
+      let candidate = dir.join(exe);
+      if candidate.is_file() {
+        return candidate;
+      }
     }
-    #[cfg(windows)]
-    {
-        for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-            if let Some(base) = std::env::var_os(var) {
-                let base = PathBuf::from(base);
-                for sub in ["nodejs", "Programs\\nodejs"] {
-                    let candidate = base.join(sub).join("node.exe");
-                    if candidate.is_file() {
-                        return candidate;
-                    }
-                }
-            }
+  }
+  #[cfg(windows)]
+  {
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+      if let Some(base) = std::env::var_os(var) {
+        let base = PathBuf::from(base);
+        for sub in ["nodejs", "Programs\\nodejs"] {
+          let candidate = base.join(sub).join("node.exe");
+          if candidate.is_file() {
+            return candidate;
+          }
         }
+      }
     }
-    PathBuf::from(exe)
+  }
+  PathBuf::from(exe)
 }
-#[tauri::command]
-pub fn lsp_start(app: AppHandle, state: State<LspState>, generation: u64) -> Result<(), String> {
-    let root = super::opened_root(&app, "workspace")?;
-    let mut slot = state.0.lock().map_err(err)?;
-    *slot = None;
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../node_modules/pyright/langserver.index.js");
-    let script = if cfg!(debug_assertions) && dev.is_file() {
-        dev
+
+/// Bundled programs are relative to resources/lsp and start under the bundled
+/// Node runtime; anything else is an absolute path or a binary on PATH.
+fn resolve_program(app: &AppHandle, program: &str) -> Result<PathBuf, String> {
+  let program = program.trim();
+  if program.is_empty() {
+    return Err("No language server program was given".into());
+  }
+  let given = PathBuf::from(program);
+  if given.is_absolute() {
+    return Ok(given);
+  }
+  if program.contains('/') || program.contains('\\') {
+    let bundled = app
+      .path()
+      .resource_dir()
+      .map_err(err)?
+      .join("resources/lsp")
+      .join(&given);
+    if bundled.is_file() {
+      return Ok(bundled);
+    }
+    return Err(format!("Language server is missing from the app resources: {program}"));
+  }
+  // A bare name is a program the user installed and put on PATH.
+  Ok(given)
+}
+
+/// Nearly every server Vekt ships is a Node script, so the bundled runtime is
+/// chosen here and Node stays the only dependency a user has to satisfy.
+fn build_command(
+  app: &AppHandle,
+  program: &str,
+  args: &[String],
+  cwd: PathBuf,
+) -> Result<Command, String> {
+  let resolved = resolve_program(app, program)?;
+  let program = resolved.to_string_lossy().to_string();
+  let program = program.as_str();
+  let is_script = program.ends_with(".js") || program.ends_with(".mjs") || program.ends_with(".cjs");
+  let mut command = if is_script {
+    let mut c = Command::new(find_node());
+    c.arg(program);
+    c
+  } else {
+    Command::new(program)
+  };
+  command
+    .args(args)
+    .current_dir(cwd)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x08000000);
+  }
+  Ok(command)
+}
+
+fn invalid(message: &str) -> io::Error {
+  io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Reads one `Content-Length` framed message, or `None` at end of stream.
+fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
+  let mut length = None;
+  let mut header_size = 0;
+  loop {
+    let room = MAX_HEADER_SIZE - header_size;
+    if room == 0 {
+      return Err(invalid("Language server header too large"));
+    }
+    let mut line = Vec::new();
+    let read = reader.take(room as u64).read_until(b'\n', &mut line)?;
+    if read == 0 {
+      return if header_size == 0 {
+        Ok(None)
+      } else {
+        Err(invalid("Language server header ended early"))
+      };
+    }
+    header_size += read;
+    if !line.ends_with(b"\n") {
+      return Err(invalid("Language server header ended early"));
+    }
+    if line == b"\r\n" || line == b"\n" {
+      break;
+    }
+    let text = std::str::from_utf8(&line).map_err(|_| invalid("Bad language server header"))?;
+    let (key, value) = text
+      .split_once(':')
+      .ok_or_else(|| invalid("Bad language server header"))?;
+    if key.eq_ignore_ascii_case("Content-Length") {
+      let size = value
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| invalid("Bad Content-Length"))?;
+      if size == 0 || size > MAX_FRAME_SIZE {
+        return Err(invalid("Language server frame is too large"));
+      }
+      length = Some(size);
+    }
+  }
+  let size = length.ok_or_else(|| invalid("Missing Content-Length"))?;
+  let mut bytes = vec![0; size];
+  reader.read_exact(&mut bytes)?;
+  let message = serde_json::from_slice::<Value>(&bytes).map_err(|_| invalid("Bad server JSON"))?;
+  if !message.is_object() {
+    return Err(invalid("Not a JSON-RPC message"));
+  }
+  Ok(Some(message))
+}
+
+fn spawn(
+  mut command: Command,
+  generation: &str,
+) -> Result<(Arc<Server>, ChildStdout), String> {
+  let mut child = command.spawn().map_err(|e| {
+    if e.kind() == io::ErrorKind::NotFound {
+      "Language server not found".to_string()
     } else {
-        let packaged = app
-            .path()
-            .resource_dir()
-            .map_err(err)?
-            .join("resources/pyright/langserver.index.js");
-        if !packaged.is_file() {
-            return Err("bundled Pyright is missing; reinstall Vekt".into());
-        }
-        packaged
-    };
-    let mut command = Command::new(find_node());
-    command
-        .arg(script)
-        .arg("--stdio")
-        .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+      format!("Cannot start language server: {e}")
     }
-    let mut child = command.spawn().map_err(|e| {
-        format!("Node.js not found ({e}). Install Node.js and make sure it is on PATH.")
-    })?;
-    let stdin = child.stdin.take().ok_or("Missing language server stdin")?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("Missing language server stdout")?;
-    *slot = Some(Server {
-        child,
-        stdin,
-        generation,
-    });
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        loop {
-            let mut len = None;
-            loop {
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => {
-                        let _ = app.emit("vekt-lsp-exit", generation);
-                        return;
-                    }
-                    _ => {}
-                }
-                if line == "\r\n" || line == "\n" {
-                    break;
-                }
-                if let Some((key, value)) = line.split_once(':') {
-                    if key.eq_ignore_ascii_case("Content-Length") {
-                        len = value.trim().parse::<usize>().ok();
-                    }
-                }
-            }
-            let Some(n) = len.filter(|n| *n <= 16 * 1024 * 1024) else {
-                break;
-            };
-            let mut bytes = vec![0; n];
-            if reader.read_exact(&mut bytes).is_err() {
-                break;
-            }
-            if let Ok(message) = serde_json::from_slice::<Value>(&bytes) {
-                let _ = app.emit(
-                    "vekt-lsp",
-                    json!({"generation":generation,"message":message}),
-                );
-            }
-        }
-        let _ = app.emit("vekt-lsp-exit", generation);
-    });
-    Ok(())
+  })?;
+  let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
+    (Some(s), Some(o)) => (s, o),
+    _ => {
+      let _ = child.kill();
+      let _ = child.wait();
+      return Err("Cannot open language server pipes".into());
+    }
+  };
+  Ok((
+    Arc::new(Server {
+      generation: generation.to_string(),
+      child: Mutex::new(child),
+      stdin: Mutex::new(stdin),
+    }),
+    stdout,
+  ))
 }
-#[tauri::command]
-pub fn lsp_send(state: State<LspState>, generation: u64, message: Value) -> Result<(), String> {
-    let bytes = serde_json::to_vec(&message).map_err(err)?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err("Language message too large".into());
-    }
-    let mut lock = state.0.lock().map_err(err)?;
-    let s = lock
-        .as_mut()
-        .filter(|s| s.generation == generation)
-        .ok_or("Language server is not running")?;
-    write!(s.stdin, "Content-Length: {}\r\n\r\n", bytes.len()).map_err(err)?;
-    s.stdin
-        .write_all(&bytes)
-        .and_then(|_| s.stdin.flush())
-        .map_err(err)
+
+/// Removes the server only when the generation matches, so a dying old process
+/// can never take its replacement out of the registry.
+fn remove_if_current(registry: &Mutex<Registry>, lang: &str, generation: &str) -> Option<Arc<Server>> {
+  let mut registry = lock(registry);
+  let stale = registry
+    .servers
+    .get(lang)
+    .is_none_or(|server| server.generation == generation);
+  if stale {
+    registry.servers.remove(lang)
+  } else {
+    None
+  }
 }
-#[tauri::command]
-pub fn lsp_stop(state: State<LspState>, generation: u64) -> Result<(), String> {
-    let mut lock = state.0.lock().map_err(err)?;
-    if lock.as_ref().is_some_and(|s| s.generation == generation) {
-        *lock = None
+
+fn reader_loop(
+  app: AppHandle,
+  registry: Weak<Mutex<Registry>>,
+  lang: String,
+  generation: String,
+  stdout: ChildStdout,
+) {
+  let mut reader = BufReader::new(stdout);
+  let reason = loop {
+    match read_frame(&mut reader) {
+      Ok(Some(message)) => {
+        if app
+          .emit(
+            "vekt-lsp",
+            json!({"lang": lang, "generation": generation, "message": message}),
+          )
+          .is_err()
+        {
+          break "Language server events stopped".to_string();
+        }
+      }
+      Ok(None) => break "Language server exited".to_string(),
+      Err(error) => break format!("Language server protocol error: {error}"),
     }
-    Ok(())
+  };
+  if let Some(registry) = registry.upgrade() {
+    if let Some(server) = remove_if_current(&registry, &lang, &generation) {
+      server.terminate();
+    }
+  }
+  let _ = app.emit(
+    "vekt-lsp-exit",
+    json!({"lang": lang, "generation": generation, "reason": reason}),
+  );
+}
+
+fn stop_all(registry: &Mutex<Registry>, shutdown: bool) {
+  let servers = {
+    let mut registry = lock(registry);
+    if shutdown {
+      registry.shutting_down = true;
+    }
+    std::mem::take(&mut registry.servers)
+  };
+  for server in servers.into_values() {
+    server.terminate();
+  }
+}
+
+#[tauri::command]
+pub async fn lsp_start(
+  app: AppHandle,
+  generation: String,
+  lang: String,
+  program: String,
+  args: Vec<String>,
+  cwd: String,
+) -> Result<(), String> {
+  known_language(&lang)?;
+  if !valid_generation(&generation) {
+    return Err("Invalid language server generation".into());
+  }
+  let directory = workspace_directory(&app, &cwd)?;
+  let command = build_command(&app, &program, &args, directory)?;
+  let registry = app.state::<LspState>().registry.clone();
+  let mut state = lock(&registry);
+  if state.shutting_down {
+    return Err("Language servers are shutting down".into());
+  }
+  if let Some(existing) = state.servers.get(&lang) {
+    if existing.running() && existing.generation == generation {
+      return Ok(());
+    }
+  }
+  state.servers.remove(&lang);
+  let (server, stdout) = spawn(command, &generation)?;
+  state.servers.insert(lang.clone(), server);
+  let weak = Arc::downgrade(&registry);
+  let spawned = thread::Builder::new()
+    .name(format!("lsp-{lang}"))
+    .spawn(move || reader_loop(app, weak, lang, generation, stdout));
+  if let Err(error) = spawned {
+    stop_all(&registry, false);
+    return Err(format!("Cannot start language server reader: {error}"));
+  }
+  Ok(())
+}
+
+#[tauri::command]
+pub async fn lsp_send(
+  app: AppHandle,
+  lang: String,
+  generation: String,
+  message: Value,
+) -> Result<(), String> {
+  known_language(&lang)?;
+  let bytes = serde_json::to_vec(&message).map_err(err)?;
+  if bytes.len() > MAX_FRAME_SIZE {
+    return Err("Language server message too large".into());
+  }
+  let registry = app.state::<LspState>().registry.clone();
+  let server = {
+    let registry = lock(&registry);
+    registry
+      .servers
+      .get(&lang)
+      .filter(|s| s.generation == generation)
+      .cloned()
+      .ok_or("Language server is not running")?
+  };
+  // The write happens outside the registry lock so a slow server cannot block
+  // another language from starting.
+  server.send(&bytes)
+}
+
+#[tauri::command]
+pub async fn lsp_stop(app: AppHandle, lang: String, generation: String) -> Result<(), String> {
+  known_language(&lang)?;
+  if let Some(server) = remove_if_current(&app.state::<LspState>().registry, &lang, &generation) {
+    server.terminate();
+  }
+  Ok(())
+}
+
+/// Called from the app exit hook as well as from the page, so no child outlives Vekt.
+pub fn stop_all_servers(state: &LspState) {
+  stop_all(&state.registry, true);
+}
+
+#[tauri::command]
+pub async fn lsp_stop_all(app: AppHandle) -> Result<(), String> {
+  stop_all(&app.state::<LspState>().registry, false);
+  Ok(())
+}
+
+#[tauri::command]
+pub async fn lsp_running(app: AppHandle) -> Vec<String> {
+  let registry = app.state::<LspState>().registry.clone();
+  let registry = lock(&registry);
+  let mut languages: Vec<String> = registry
+    .servers
+    .iter()
+    .filter(|(_, s)| s.running())
+    .map(|(lang, _)| lang.clone())
+    .collect();
+  languages.sort();
+  languages
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::io::Cursor;
+
+  fn frame(message: &str) -> Vec<u8> {
+    format!("Content-Length: {}\r\n\r\n{}", message.len(), message).into_bytes()
+  }
+
+  #[test]
+  fn frames_are_split_on_content_length() {
+    let mut stream = Cursor::new(frame(r#"{"id":1}"#));
+    let first = read_frame(&mut stream).unwrap().unwrap();
+    assert_eq!(first["id"], 1);
+    assert!(read_frame(&mut stream).unwrap().is_none());
+  }
+
+  #[test]
+  fn a_truncated_frame_is_an_error_not_a_hang() {
+    let mut stream = Cursor::new(b"Content-Length: 20\r\n\r\n{}".to_vec());
+    assert!(read_frame(&mut stream).is_err());
+  }
+
+  #[test]
+  fn generations_and_languages_are_narrow() {
+    assert!(valid_generation("lsp-rust-1699"));
+    assert!(!valid_generation(""));
+    assert!(!valid_generation("lsp rust"));
+    assert!(known_language("typescript").is_ok());
+    assert!(known_language("markdown").is_err());
+  }
 }

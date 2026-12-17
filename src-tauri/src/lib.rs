@@ -469,6 +469,8 @@ pub fn run() {
             lsp::lsp_start,
             lsp::lsp_send,
             lsp::lsp_stop,
+            lsp::lsp_stop_all,
+            lsp::lsp_running,
             workspace_open,
             inspect_drop,
             external_open,
@@ -492,6 +494,12 @@ pub fn run() {
             terminal::terminal_stop,
             terminal::terminal_sessions
         ])
-        .run(tauri::generate_context!())
-        .expect("VEKT runtime failed");
+        .build(tauri::generate_context!())
+        .expect("VEKT runtime failed")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<lsp::LspState>();
+                lsp::stop_all_servers(&state);
+            }
+        });
 }
