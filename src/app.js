@@ -10,7 +10,11 @@ import {
   inspectContribution,
   defineContributionTheme,
   registerSnippets,
+  saveIconTheme,
+  loadIconTheme,
+  deleteIconTheme,
 } from "./contributions.js";
+import { extensionKind } from "./marketplace.js";
 const $ = (s) => document.querySelector(s),
   el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -44,7 +48,11 @@ try {
   Object.assign(settings, JSON.parse(localStorage.getItem("vekt.settings") || "{}"));
 } catch {}
 if (!themes[settings.theme]) settings.theme = defaults.theme;
-if (!["Color", "Minimal", "Material"].includes(settings.icons)) settings.icons = defaults.icons;
+if (
+  !["Color", "Minimal", "Material"].includes(settings.icons) &&
+  !(typeof settings.icons === "string" && settings.icons.startsWith("ext:"))
+)
+  settings.icons = defaults.icons;
 let root = "",
   view = "Explorer",
   panel = "Terminal",
@@ -213,18 +221,23 @@ async function loadMaterial() {
 }
 function fileIcon(path, dir = false, expanded = false) {
   const span = el("span", "fileicon");
-  if (settings.icons === "Material" && materialManifest) {
-    let m = materialManifest,
+  const iconManifest = activeIconManifest();
+  if (iconManifest) {
+    let m = iconManifest,
       n = base(path).toLowerCase(),
       id = dir
         ? expanded
           ? m.folderNamesExpanded?.[n] || m.folderExpanded
           : m.folderNames?.[n] || m.folder
         : m.fileNames?.[n] || m.fileExtensions?.[ext(path)] || m.file;
-    const def = m.iconDefinitions?.[id]?.iconPath;
+    const entryDef = m.iconDefinitions?.[id];
+    const def = typeof entryDef === "string" ? entryDef : entryDef?.iconPath;
     if (def) {
       let img = el("img");
-      img.src = "./material-icons/icons/" + def.split("/").pop();
+      img.src =
+        settings.icons === "Material"
+          ? "./material-icons/icons/" + String(def).split("/").pop()
+          : def;
       img.alt = "";
       span.append(img);
       return span;
@@ -304,7 +317,108 @@ function explorerSection(name, id, expanded, onToggle) {
   };
   return { header: h, body };
 }
-function treeLine(item, depth) {
+// Small themed modal that replaces the native confirm()/prompt() dialogs.
+function modalDialog({ title, message = "", ok = "OK", cancel = "Cancel", danger = false, choices = null, value = "" }) {
+  return new Promise((resolve) => {
+    const d = el("dialog", "vekt-modal");
+    const form = el("form");
+    form.method = "dialog";
+    form.append(el("h2", "", title));
+    if (message) form.append(el("p", "", message));
+    let fieldEl = null;
+    if (choices) {
+      fieldEl = el("select");
+      for (const c of choices) {
+        const o = el("option", "", c);
+        o.value = c;
+        fieldEl.append(o);
+      }
+      fieldEl.value = value;
+      form.append(fieldEl);
+    }
+    const actions = el("div", "vekt-modal-actions");
+    const cancelBtn = el("button", "", cancel);
+    cancelBtn.type = "button";
+    cancelBtn.onclick = () => d.close("cancel");
+    const okBtn = el("button", danger ? "danger" : "primary", ok);
+    okBtn.value = "ok";
+    actions.append(cancelBtn, okBtn);
+    form.append(actions);
+    d.append(form);
+    d.addEventListener("close", () => {
+      const yes = d.returnValue === "ok";
+      d.remove();
+      resolve(choices ? (yes ? fieldEl.value : null) : yes);
+    });
+    d.addEventListener("keydown", (e) => e.stopPropagation());
+    document.body.append(d);
+    d.showModal();
+    (fieldEl || okBtn).focus();
+  });
+}
+const askConfirm = (title, message = "", ok = "OK", danger = false) =>
+  modalDialog({ title, message, ok, danger });
+
+// Inline rename / new entry in the explorer tree.
+let treeEdit = null; // { mode: "rename" | "new", path, dir, folder }
+function inlineInput(initial, depth, dirIcon, onCommit) {
+  const row = el("div", "tree-row tree-edit");
+  row.style.paddingLeft = 7 + depth * 14 + 16 + "px";
+  row.append(fileIcon(initial || (dirIcon ? "folder" : "untitled"), dirIcon, false));
+  const input = el("input", "tree-edit-input");
+  input.value = initial;
+  input.spellcheck = false;
+  input.setAttribute("aria-label", "Name");
+  let done = false;
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    treeEdit = null;
+    const name = input.value.trim();
+    try {
+      if (commit && name) await onCommit(name);
+    } catch (e) {
+      fail(e);
+    }
+    await renderSide();
+  };
+  input.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") {
+      e.preventDefault();
+      finish(true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      finish(false);
+    }
+  };
+  input.onblur = () => finish(true);
+  input.onclick = (e) => e.stopPropagation();
+  row.append(input);
+  requestAnimationFrame(() => {
+    input.focus();
+    const dot = initial.lastIndexOf(".");
+    input.setSelectionRange(0, !dirIcon && dot > 0 ? dot : initial.length);
+  });
+  return row;
+}
+function checkName(name) {
+  if (/[\\/]/.test(name) || [".", ".."].includes(name)) throw Error("Use a single file or folder name");
+}
+
+function treeLine(item, depth, openList = false) {
+  if (!openList && treeEdit?.mode === "rename" && treeEdit.path === item.path) {
+    return inlineInput(item.name, depth, item.dir, async (name) => {
+      if (name === item.name) return;
+      checkName(name);
+      await invoke("file_rename", {
+        path: item.path,
+        destination: parent(item.path) ? parent(item.path) + "/" + name : name,
+      });
+      if (selectedTree === item.path)
+        selectedTree = parent(item.path) ? parent(item.path) + "/" + name : name;
+    });
+  }
   let row = button("", async () => {
     selectedTree = item.path;
     if (item.dir) {
@@ -325,6 +439,7 @@ function treeLine(item, depth) {
     el("span", "label", item.name),
   );
   row.title = externalPaths.get(item.path) || item.path;
+  row.dataset.path = item.path;
   row.oncontextmenu = (e) => {
     e.preventDefault();
     selectedTree = item.path;
@@ -349,6 +464,16 @@ function treeLine(item, depth) {
 async function tree(path, depth, host, generation) {
   let items = await invoke("workspace_list", { path });
   if (generation !== treeGeneration) return;
+  if (treeEdit?.mode === "new" && treeEdit.folder === path)
+    host.append(
+      inlineInput("", depth, treeEdit.dir, async (name) => {
+        checkName(name);
+        const target = path ? path + "/" + name : name;
+        const isDir = treeEdit.dir;
+        await invoke("file_create", { path: target, dir: isDir });
+        if (!isDir) await openFile(target);
+      }),
+    );
   for (const item of items) {
     host.append(treeLine(item, depth));
     if (item.dir && folders.has(item.path)) await tree(item.path, depth + 1, host, generation);
@@ -568,7 +693,11 @@ async function chooseFiles() {
 }
 async function openWorkspace(path, { restore = false } = {}) {
   if (workspaceBusy || terminalCreating) return false;
-  if (!restore && dirtyFiles() && !confirm("Discard unsaved changes and switch workspace?"))
+  if (
+    !restore &&
+    dirtyFiles() &&
+    !(await askConfirm("Switch workspace?", "Unsaved changes will be discarded.", "Discard", true))
+  )
     return false;
   workspaceBusy = true;
   ++workspaceGeneration;
@@ -902,13 +1031,18 @@ function showSettings() {
     [
       "File Icon Theme",
       "Choose how files and folders are identified.",
-      select("", ["Color", "Minimal", "Material"], settings.icons, async (v) => {
-        settings.icons = v;
-        if (v === "Material") await loadMaterial();
-        settingsSave();
-        renderTabs();
-        await renderSide();
-      }),
+      (() => {
+        const sel = select("", iconThemeOptions(), settings.icons, async (v) => {
+          settings.icons = v;
+          if (v === "Material") await loadMaterial();
+          settingsSave();
+          renderTabs();
+          await renderSide();
+        });
+        for (const o of sel.querySelectorAll?.("option") || [])
+          if (o.value.startsWith("ext:")) o.textContent = iconThemes.get(o.value.slice(4))?.name || o.value;
+        return sel;
+      })(),
     ],
   ]);
   const interpreter = el("label"),
@@ -1351,7 +1485,11 @@ async function closeTab(path) {
   let f = opened.get(path);
   if (!f || workspaceBusy) return;
   if (pendingSaves.has(path)) await pendingSaves.get(path);
-  if (f.dirty && !confirm(`Discard unsaved changes in ${base(path)}?`)) return;
+  if (
+    f.dirty &&
+    !(await askConfirm("Close " + base(path) + "?", "Unsaved changes will be discarded.", "Discard", true))
+  )
+    return;
   if (active === path) ++openGeneration;
   if (splitPath === path) closeSplit();
   if (active === path) {
@@ -1375,17 +1513,10 @@ async function closeTab(path) {
 async function newEntry(dir, folder = "") {
   if (workspaceBusy) return;
   if (!root) return chooseFolder();
-  let name = prompt(dir ? "New folder name" : "New file name");
-  if (!name) return;
-  if (/[\\/]/.test(name) || [".", ".."].includes(name)) {
-    notify("Use a single file or folder name");
-    return;
-  }
-  let path = folder ? folder + "/" + name : name;
-  await invoke("file_create", { path, dir });
   if (folder) folders.add(folder);
-  await refresh();
-  if (!dir) await openFile(path);
+  treeEdit = { mode: "new", dir, folder };
+  if (view !== "Explorer") await setView("Explorer");
+  else await renderSide();
 }
 async function renameEntry(path) {
   if (workspaceBusy || isExternal(path)) return;
@@ -1393,14 +1524,10 @@ async function renameEntry(path) {
     notify("Close affected tabs before renaming");
     return;
   }
-  let name = prompt("Rename to", base(path));
-  if (!name || name === base(path)) return;
-  if (/[\\/]/.test(name) || [".", ".."].includes(name)) throw Error("Invalid name");
-  await invoke("file_rename", {
-    path,
-    destination: parent(path) ? parent(path) + "/" + name : name,
-  });
-  await refresh();
+  selectedTree = path;
+  treeEdit = { mode: "rename", path };
+  if (view !== "Explorer") await setView("Explorer");
+  else await renderSide();
 }
 async function deleteEntry(path) {
   if (workspaceBusy || isExternal(path)) return;
@@ -1408,7 +1535,7 @@ async function deleteEntry(path) {
     notify("Close affected tabs before deleting");
     return;
   }
-  if (!confirm("Permanently delete " + path + "?")) return;
+  if (!(await askConfirm("Delete " + base(path) + "?", path + " will be permanently deleted.", "Delete", true))) return;
   await invoke("file_delete", { path });
   await refresh();
 }
@@ -1904,6 +2031,27 @@ try {
   contributions = loadContributions(localStorage);
 } catch {}
 const contributionDisposables = new Map();
+const iconThemes = new Map(); // contribution id -> { name, manifest }
+const iconKey = (id) => "ext:" + id;
+function iconThemeOptions() {
+  return ["Material", "Color", "Minimal", ...[...iconThemes.keys()].map(iconKey)];
+}
+async function restoreIconThemes() {
+  for (const entry of contributions) {
+    if (!entry.assets.some((a) => a.kind === "iconTheme") || iconThemes.has(entry.id)) continue;
+    try {
+      const data = await loadIconTheme(entry.id);
+      if (data) iconThemes.set(entry.id, data);
+    } catch {}
+  }
+  if (settings.icons.startsWith("ext:") && !iconThemes.has(settings.icons.slice(4)))
+    settings.icons = defaults.icons;
+}
+function activeIconManifest() {
+  if (settings.icons === "Material") return materialManifest;
+  if (settings.icons.startsWith("ext:")) return iconThemes.get(settings.icons.slice(4))?.manifest || null;
+  return null;
+}
 const assetId = (entry, i) =>
   "vekt-import-" +
   Array.from(entry.id)
@@ -1951,9 +2099,17 @@ async function selectImportedTheme(id) {
   settingsSave();
   notify("Applied imported editor theme");
 }
-async function importContribution(file) {
+async function importContribution(file, idHint) {
   if (!native) throw Error("Extension import requires native VEKT");
   const entry = await inspectContribution(file);
+  if (idHint) entry.id = idHint;
+  const iconAsset = entry.assets.find((a) => a.kind === "iconTheme");
+  if (iconAsset) {
+    const data = { name: iconAsset.name, manifest: iconAsset.manifest };
+    await saveIconTheme(entry.id, data);
+    iconThemes.set(entry.id, data);
+    delete iconAsset.manifest;
+  }
   const next = [...contributions.filter((x) => x.id !== entry.id), entry];
   saveContributions(localStorage, next);
   contributions.splice(0, contributions.length, ...next);
@@ -1961,6 +2117,11 @@ async function importContribution(file) {
   registerAllContributions();
   const i = entry.assets.findIndex((a) => a.kind === "theme");
   if (i >= 0) await selectImportedTheme(assetId(entry, i));
+  else if (iconAsset) {
+    settings.icons = iconKey(entry.id);
+    settingsSave();
+    renderTabs();
+  }
   notify(
     `Loaded ${entry.assets.length} supported asset(s) from ${entry.name}. No extension code executed.`,
   );
@@ -1970,6 +2131,13 @@ async function importContribution(file) {
 async function removeContribution(id) {
   const next = contributions.filter((x) => x.id !== id);
   saveContributions(localStorage, next);
+  if (iconThemes.delete(id)) {
+    deleteIconTheme(id).catch(() => {});
+    if (settings.icons === iconKey(id)) {
+      settings.icons = defaults.icons;
+      settingsSave();
+    }
+  }
   contributions.splice(0, contributions.length, ...next);
   if (!availableEditorThemes().some((t) => t.id === settings.editorTheme)) {
     settings.editorTheme = "";
@@ -1980,6 +2148,16 @@ async function removeContribution(id) {
   renderSide();
 }
 function setPythonStatus(text) {
+  if (/^Pyright: /.test(text) && !/^Pyright: (ready|starting)$/.test(text)) {
+    const reason = text.slice(9);
+    text =
+      "Python language server not running (" +
+      (/node/i.test(reason) && /launch|PATH|not found|os error 2/i.test(reason)
+        ? "Node.js not found"
+        : reason) +
+      "). Word suggestions only.";
+  } else if (text === "Python analysis: idle" && native && settings.pythonAnalysis === false)
+    text = "Python language server off";
   pythonStatus = text;
   const e = $("#python-status");
   e.textContent = text;
@@ -2016,13 +2194,13 @@ function renderMarketplace(host, tools) {
   tools.append(ib("download", "Import VSIX / theme", () => $("#import-file").click()));
   const header = el("div", "market-header"),
     search = el("input");
-  search.placeholder = "Search Open VSX";
+  search.placeholder = "Search themes, or all of Open VSX";
   search.setAttribute("aria-label", "Search extensions");
   search.value = marketQuery;
   const note = el(
     "p",
     "market-note",
-    "Live Open VSX catalog. VEKT can load declarative themes and snippets, not executable extensions.",
+    "Color themes and icon themes from Open VSX, most popular first. Search to look through everything. Vekt never runs extension code.",
   );
   const results = el("div", "market-results");
   header.append(search, note);
@@ -2080,26 +2258,41 @@ function renderMarketplace(host, tools) {
               " downloads",
           ),
         );
+        const installed = contributions.some((e) => e.id === item.id);
         const install = button(
-          contributions.some((e) => e.id === item.id) ? "Reload assets" : "Inspect & load",
+          installed ? "Installed" : "Install",
           async () => {
             install.disabled = true;
-            install.textContent = "Loading…";
+            install.textContent = "Installing…";
             try {
               const file = await downloadContribution(item);
-              await importContribution(file);
-              install.textContent = "Done";
+              await importContribution(file, item.id);
+              install.textContent = "Installed";
             } catch (e) {
               fail(e);
               install.textContent = "Retry";
-            } finally {
               install.disabled = false;
             }
           },
           "",
           "market-load",
         );
-        install.title = "Load supported themes or snippets from VSIX";
+        install.title = "Install the colour themes or icon theme from this extension";
+        if (installed) install.disabled = true;
+        install.hidden = true;
+        const unsupported = el("span", "market-unsupported", "Not supported in Vekt (runs code)");
+        unsupported.hidden = true;
+        info.append(install, unsupported);
+        extensionKind(item, { signal: abort.signal })
+          .then((kind) => {
+            if (kind === "theme") install.hidden = false;
+            else if (!marketQuery.trim()) row.remove();
+            else unsupported.hidden = false;
+          })
+          .catch(() => {
+            // Unknown manifest: let the user try; install reports if nothing usable is inside.
+            install.hidden = false;
+          });
         info.append(install);
         row.append(img, info);
         results.append(row);
@@ -2125,7 +2318,7 @@ function renderMarketplace(host, tools) {
   };
   if (contributions.length) {
     const installed = el("div", "market-installed");
-    installed.append(el("strong", "", "LOADED ASSETS"));
+    installed.append(el("strong", "", "INSTALLED"));
     for (const entry of contributions) {
       const row = el("div", "market-installed-row");
       row.append(
@@ -2370,7 +2563,7 @@ bind("#status-problems", () => showPanel("Problems"));
 bind("#theme-status", () => showPalette(">theme"));
 bind("#settings-status", () => setView("Settings"));
 bind("#editor-more", () => showPalette(">editor"));
-bind("#language", () => {
+bind("#language", async () => {
   if (!editorAPI || !active) return;
   const m = opened.get(active)?.model;
   if (!m) return;
@@ -2378,7 +2571,12 @@ bind("#language", () => {
     .getLanguages()
     .map((x) => x.id)
     .sort();
-  let chosen = prompt("Language ID\n" + names.join(", "), m.getLanguageId());
+  let chosen = await modalDialog({
+    title: "Change language mode",
+    choices: names,
+    value: m.getLanguageId(),
+    ok: "Change",
+  });
   if (names.includes(chosen)) {
     pythonClient?.detach(m).catch(fail);
     editorAPI.monaco.editor.setModelLanguage(m, chosen);
@@ -2418,6 +2616,17 @@ window.addEventListener(
   "keydown",
   (e) => {
     if ($("#palette").open) return;
+    if (
+      e.key === "F2" &&
+      selectedTree &&
+      view === "Explorer" &&
+      !isExternal(selectedTree) &&
+      e.target?.closest?.("#side-content .tree-row")
+    ) {
+      e.preventDefault();
+      renameEntry(selectedTree).catch(fail);
+      return;
+    }
     if (e.key === "Escape" && settingsOpen) {
       hideSettings();
       return;
@@ -2462,6 +2671,7 @@ async function init() {
   activity();
   updateHistory();
   setupNative().catch(fail);
+  await restoreIconThemes();
   if (settings.icons === "Material") await loadMaterial();
   await loadShells();
   // Menus address commands by index, so keep the two existing slots and

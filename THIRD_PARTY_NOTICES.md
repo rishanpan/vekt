@@ -9,7 +9,7 @@
 - portable-pty: https://github.com/wezterm/wezterm
 - rusqlite: https://github.com/rusqlite/rusqlite
 - fflate (MIT): https://github.com/101arrowz/fflate
-- A few modules (Monaco worker setup, terminal bridge, icon mapping) are ported from my earlier GWEN project.
+- A few modules (Monaco worker setup, terminal bridge, icon mapping) are ported from my earlier earlier editor project.
 
 Dependencies are installed from npm/crates.io; this archive does not redistribute their compiled packages. Preserve the installed third-party licenses and notices when redistributing a binary. VS Code is a Microsoft product and its branding and Marketplace are not bundled. IntelliJ is a JetBrains product and its proprietary code and assets are not bundled.
 

@@ -145,6 +145,14 @@ struct Entry {
 async fn workspace_list(app: AppHandle, path: String) -> Result<Vec<Entry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = scoped(&app, &path, false)?;
+        if path.is_empty() {
+            // Migrate the trash folder from its old name, if present.
+            let old = dir.join(concat!(".gw", "en-trash"));
+            let new = dir.join(".vekt-trash");
+            if old.is_dir() && !new.exists() {
+                let _ = fs::rename(&old, &new);
+            }
+        }
         let mut result = Vec::new();
         for entry in fs::read_dir(dir).map_err(err)?.take(10000) {
             let e = entry.map_err(err)?;
@@ -153,6 +161,9 @@ async fn workspace_list(app: AppHandle, path: String) -> Result<Vec<Entry>, Stri
                 continue;
             }
             let name = e.file_name().to_string_lossy().to_string();
+            if path.is_empty() && (name == ".vekt-trash" || name == concat!(".gw", "en-trash")) {
+                continue;
+            }
             result.push(Entry {
                 path: if path.is_empty() {
                     name.clone()
