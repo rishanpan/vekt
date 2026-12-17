@@ -19,9 +19,13 @@ export function createAgentClient({ invoke, listen, workspace, onChange }) {
   const notify = () => onChange?.({ messages, running });
 
   const send = (message) =>
-    invoke("agent_send", { generation, message }).catch((error) => {
-      append({ role: "error", text: String(error?.message || error) });
-    });
+    invoke("agent_send", { generation, message }).then(
+      () => true,
+      (error) => {
+        append({ role: "error", text: String(error?.message || error) });
+        return false;
+      },
+    );
 
   function append(entry) {
     messages.push({ id: `m${++sequence}`, ...entry });
@@ -126,11 +130,9 @@ export function createAgentClient({ invoke, listen, workspace, onChange }) {
   async function start(model) {
     if (started) return true;
     generation = Date.now();
-    const ok = await invoke("agent_start", { generation, model, workspace }).catch((error) => {
-      append({ role: "error", text: String(error?.message || error) });
-      return false;
-    });
-    if (!ok) return false;
+    // The sidecar writes session_started while createSession runs, which is
+    // before agent_start returns, so the listeners are attached first or that
+    // line and any early output are lost.
     const off = await listen("vekt-agent", (event) => {
       if (event.payload?.generation === generation) receive(event.payload.text);
     });
@@ -141,17 +143,39 @@ export function createAgentClient({ invoke, listen, workspace, onChange }) {
     });
     pending.clear();
     pending.set("listeners", [off, exit]);
+    const ok = await invoke("agent_start", { generation, model, workspace }).catch((error) => {
+      append({ role: "error", text: String(error?.message || error) });
+      return false;
+    });
+    if (!ok) {
+      off?.();
+      exit?.();
+      pending.clear();
+      return false;
+    }
     started = true;
     return true;
   }
 
   async function prompt(text) {
     const clean = String(text || "").trim();
-    if (!clean || running) return;
+    if (!clean) return;
+    // Silence here is what makes a stuck panel look dead, so a send during a
+    // live turn says why it was ignored instead of returning quietly.
+    if (running) {
+      append({ role: "note", text: "Codemonkey is still answering the last message" });
+      notify();
+      return;
+    }
     append({ role: "user", text: clean });
     running = true;
     notify();
-    await send({ type: "prompt", text: clean });
+    // A rejected write must not leave the panel waiting for a turn that was
+    // never sent: reset the state so the user can send again.
+    if (!(await send({ type: "prompt", text: clean }))) {
+      running = false;
+      notify();
+    }
   }
 
   async function abort() {
