@@ -57,6 +57,16 @@ function resolveModel(registry, id) {
   return findModel(registry, wanted) || throughTemplate(registry, wanted, TEMPLATE_MODEL);
 }
 
+/** Turns a library or transport failure into a line a person can act on. */
+function friendlyError(error) {
+  const text = String(error?.message || error || "Codemonkey could not finish that turn.");
+  if (/no api key/i.test(text)) return "Add an OpenRouter key in Settings > AI before using Codemonkey.";
+  if (/credit|402/i.test(text)) return "The OpenRouter account has no credit left.";
+  if (/401|403|invalid api key|unauthor/i.test(text))
+    return "OpenRouter rejected the key. Save a valid key in Settings > AI.";
+  return text.split("\n")[0].slice(0, 300);
+}
+
 export async function createSession({ root, key, model, emit }) {
   const journal = createJournal();
   const approvals = createApprovals();
@@ -134,6 +144,12 @@ export async function createSession({ root, key, model, emit }) {
     state.running = true;
     try {
       await state.session.prompt(clean);
+    } catch (error) {
+      // The agent library throws when the provider has no key instead of
+      // reporting it on the stream, and a thrown turn used to leave the panel
+      // waiting forever. One readable line and a end-of-turn beat silence.
+      emit({ type: "error", message: friendlyError(error) });
+      emit({ type: "turn_end" });
     } finally {
       state.running = false;
       approvals.denyAll();
