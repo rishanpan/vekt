@@ -40,6 +40,7 @@
     "resources": [
       "resources/pyright/",
       "resources/lsp/",
+      "resources/ext-host/",
       "resources/agent/",
       "resources/agent-wire.js"
     ],

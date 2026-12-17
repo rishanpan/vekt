@@ -104,9 +104,14 @@ let workspaceBusy = false,
   panelHeight = 228;
 let outlineTimer,
   languageClients,
+  /* eslint-disable-next-line prefer-const */
+  extensionKeys = new Map(),
+  extensionBridge,
   agentPanel,
   agentClient,
   agentModels = [],
+  extensionCommands = [],
+  extensionItems = new Map(),
   attachingClients = null,
   serverStates = {},
   marketQuery = "",
@@ -721,6 +726,10 @@ async function openWorkspace(path, { restore = false } = {}) {
     await terminalBridge?.stop();
     terminalBridge = undefined;
     await languageClients?.stopAll();
+    // The host is tied to a folder, so a switch stops it and starts a fresh one.
+    await extensionBridge?.stop();
+    extensionBridge = null;
+    extensionCommands = [];
     await agentClient?.stop();
     agentClient = null;
     const next = await invoke("workspace_open", { path }); // commit native root before discarding tabs
@@ -755,8 +764,9 @@ async function openWorkspace(path, { restore = false } = {}) {
       fail(e);
     }
     log("Opened workspace " + root);
-    // Language work needs the editor modules loaded, so wait for them first.
+    // Language work and extension commands need the editor modules loaded.
     await ensureEditor();
+    await ensureExtensionBridge().catch((error) => notify(`Extensions: ${error.message || error}`));
     return true;
   } finally {
     workspaceBusy = false;
@@ -1343,6 +1353,7 @@ async function setupNative() {
       closing = true;
       await Promise.allSettled([
         languageClients?.dispose(),
+        extensionBridge?.stop(),
         agentClient?.stop(),
         terminalBridge?.stop(),
       ]);
@@ -2356,6 +2367,7 @@ async function attachLanguage(f) {
   }
   if (opened.get(f.path) !== f) return;
   await languageClients.attach(f.model);
+  extensionBridge?.activateFor(`onLanguage:${f.model.getLanguageId()}`).catch(() => {});
 }
 /** Restarts servers after a settings change; `keep` limits it to one language. */
 async function restartLanguage(keep = "") {
@@ -2366,6 +2378,74 @@ async function restartLanguage(keep = "") {
   for (const f of opened.values()) if (!keep || f.model?.getLanguageId() === keep) await attachLanguage(f);
 }
 /** One host per workspace; started on first need, stopped when the folder changes. */
+async function loadInstalled() {
+  if (!native) return [];
+  return invoke("extensions_list").catch(() => []);
+}
+async function ensureExtensionBridge() {
+  if (!native) return null;
+  if (extensionBridge) return extensionBridge;
+  if (startingExtensionBridge) return startingExtensionBridge;
+  startingExtensionBridge = (async () => {
+    await ensureEditor();
+    const [{ createExtensionBridge }, { listen }] = await Promise.all([
+      import("./extensions-bridge.js"),
+      import("@tauri-apps/api/event"),
+    ]);
+    const bridge = createExtensionBridge({
+      invoke,
+      listen,
+      monaco: editorAPI.monaco,
+      ui: extensionUi(),
+    });
+    const installed = await loadInstalled();
+    for (const info of installed) {
+      if (!info.enabled) continue;
+      const entry = await invoke("extensions_entry", { id: info.id }).catch(() => null);
+      if (!entry) continue;
+      await bridge.load(info, entry.folder, entry.manifest, extensionState(info.id));
+      addManifestCommands(entry.manifest);
+    }
+    await bridge.start({ settings, event: "onStartupFinished" });
+    extensionBridge = bridge;
+    refreshExtensionCommands();
+    return bridge;
+  })().finally(() => {
+    startingExtensionBridge = null;
+  });
+  return startingExtensionBridge;
+}
+let startingExtensionBridge = null;
+function extensionState(id) {
+  try {
+    return JSON.parse(localStorage.getItem(`vekt.extstate.v1.${id}`) || "{}");
+  } catch {
+    return {};
+  }
+}
+/** Manifest commands show up in the palette even before the extension is active. */
+function addManifestCommands(manifest) {
+  for (const command of manifest?.contributes?.commands || []) {
+    if (!extensionCommands.some((c) => c.id === command.command))
+      extensionCommands.push({ id: command.command, title: command.title || command.command });
+  }
+}
+function refreshExtensionCommands() {
+  for (const [command, owner] of extensionBridge?.commandList() || []) {
+    if (extensionCommands.some((c) => c.id === command)) continue;
+    const manifest = extensionBridge.descriptors().find((d) => d.id === owner)?.manifest;
+    const title = manifest?.contributes?.commands?.find((c) => c.command === command)?.title;
+    extensionCommands.push({ id: command, title: title || command });
+  }
+  renderStatusItems();
+}
+async function runExtensionCommand(id) {
+  const bridge = await ensureExtensionBridge();
+  if (!bridge) return;
+  await bridge.activateFor(`onCommand:${id}`);
+  const result = await bridge.executeCommand(id, []);
+  if (result !== null && result !== undefined) notify(typeof result === "string" ? result : "Command finished");
+}
 function renderMarketplace(host, tools) {
   marketAbort?.abort();
   tools.append(ib("download", "Import VSIX / theme", () => $("#import-file").click()));
@@ -2395,6 +2475,13 @@ function renderMarketplace(host, tools) {
           info.enabled ? "Disable" : "Enable",
           async () => {
             await invoke("extensions_set_enabled", { id: info.id, enabled: !info.enabled });
+            if (extensionBridge) {
+              if (info.enabled) await extensionBridge.unload(info.id);
+              else {
+                const entry = await invoke("extensions_entry", { id: info.id });
+                await extensionBridge.load(info, entry.folder, entry.manifest, extensionState(info.id));
+              }
+            }
             renderSide().catch(fail);
           },
           "",
@@ -2403,6 +2490,7 @@ function renderMarketplace(host, tools) {
         ib("trash", "Uninstall " + info.displayName, async () => {
           if (!(await askConfirm(`Uninstall ${info.displayName}?`, "Its files are removed and it stops running.", "Uninstall", true))) return;
           await invoke("extensions_uninstall", { id: info.id });
+          await extensionBridge?.unload(info.id);
           renderSide().catch(fail);
         }),
       );
@@ -2536,6 +2624,136 @@ function renderMarketplace(host, tools) {
   }
   load();
 }
+/** What extensions may ask of the workbench; every call goes through here. */
+function extensionUi() {
+  return {
+    status: notify,
+    refreshCommands: refreshExtensionCommands,
+    message(kind, message) {
+      if (kind === "error") fail(Error(message));
+      else notify(message);
+    },
+    /** Returns the chosen index, or null when dismissed. */
+    async quickPick(items, placeHolder) {
+      const labels = (items || []).map((item) => item.label);
+      const dialog = new Promise((resolve) => {
+        const d = el("dialog", "vekt-modal");
+        const form = el("form");
+        form.method = "dialog";
+        form.append(el("h2", "", placeHolder || "Choose"));
+        const select = el("select");
+        for (const label of labels) {
+          const option = el("option", "", label);
+          option.value = label;
+          select.append(option);
+        }
+        form.append(select);
+        const actions = el("div", "vekt-modal-actions");
+        const cancel = el("button", "", "Cancel");
+        cancel.value = "cancel";
+        const ok = el("button", "primary", "Select");
+        ok.value = "ok";
+        actions.append(cancel, ok);
+        form.append(actions);
+        d.append(form);
+        d.addEventListener("close", () => {
+          const picked = d.returnValue === "ok" ? select.value : null;
+          d.remove();
+          resolve(picked);
+        });
+        d.addEventListener("keydown", (event) => event.stopPropagation());
+        document.body.append(d);
+        d.showModal();
+        select.focus();
+      });
+      const picked = await dialog;
+      return picked === null ? null : labels.indexOf(picked);
+    },
+    async inputBox({ prompt, value }) {
+      return modalDialog({ title: prompt || "Enter a value", value: value || "", ok: "OK" });
+    },
+    setStatusItem({ id, text, tooltip, command, visible }) {
+      extensionItems.set(id, { id, text, tooltip, command, visible });
+      renderStatusItems();
+    },
+    removeStatusItem(id) {
+      extensionItems.delete(id);
+      renderStatusItems();
+    },
+    appendOutput(name, text) {
+      log(`[${name}] ${String(text).trimEnd()}`);
+    },
+    clearOutput(name) {
+      log(`[${name}] cleared`);
+    },
+    showOutput() {
+      showPanel("Output");
+    },
+    setDiagnostics(owner, entries) {
+      for (const model of editorAPI.monaco.editor.getModels()) {
+        const hit = entries.find((entry) => entry.uri === model.uri.toString());
+        editorAPI.monaco.editor.setModelMarkers(
+          model,
+          `extension:${owner}`,
+          (hit?.diagnostics || []).map((d) => ({
+            startLineNumber: d.range.start.line + 1,
+            startColumn: d.range.start.character + 1,
+            endLineNumber: d.range.end.line + 1,
+            endColumn: d.range.end.character + 1,
+            message: d.message,
+            severity: { 0: 8, 1: 4, 2: 2, 3: 1 }[d.severity] ?? 4,
+            source: d.source,
+          })),
+        );
+      }
+    },
+    async applyEdits(uri, edits) {
+      const model = editorAPI.monaco.editor.getModel(editorAPI.monaco.Uri.parse(uri));
+      if (!model) return false;
+      model.pushEditOperations(
+        [],
+        edits.map((e) => ({
+          range: {
+            startLineNumber: e.range.start.line + 1,
+            startColumn: e.range.start.character + 1,
+            endLineNumber: e.range.end.line + 1,
+            endColumn: e.range.end.character + 1,
+          },
+          text: e.newText,
+        })),
+        () => null,
+      );
+      markDirtyForModel(model);
+      return true;
+    },
+    async applyWorkspaceEdits(edits) {
+      for (const entry of edits || []) await extensionUi().applyEdits(entry.uri, entry.edits);
+      return true;
+    },
+    async openDocument(uri) {
+      const found = [...opened.values()].find((f) => f.model?.uri.toString() === uri);
+      if (!found) return null;
+      return {
+        uri,
+        languageId: found.model.getLanguageId(),
+        version: found.model.getVersionId(),
+        text: found.model.getValue(),
+      };
+    },
+  };
+}
+function renderStatusItems() {
+  const host = $("#ext-status");
+  if (!host) return;
+  clear(host);
+  for (const item of extensionItems.values()) {
+    if (!item.visible || !item.text) continue;
+    const b = button(String(item.text), () => item.command && runExtensionCommand(item.command));
+    b.title = item.tooltip || "";
+    b.className = "ext-item";
+    host.append(b);
+  }
+}
 /** An extension edited the editor, so the tab is now unsaved. */
 function markDirtyForModel(model) {
   const found = [...opened.values()].find((f) => f.model === model);
@@ -2574,6 +2792,11 @@ let commands = [
   ["Preferences: Settings", () => setView("Settings"), "Ctrl+,"],
   ["Extensions: Import VSIX / theme", () => $("#import-file").click(), ""],
   ["View: Codemonkey", toggleAgent, "Ctrl+Shift+K"],
+  ...extensionCommands.map((command) => [
+    `Extension: ${command.title}`,
+    () => runExtensionCommand(command.id),
+    "",
+  ]),
   ["File: Open File", chooseFiles, "Ctrl+O"],
   ...Object.keys(themes).map((t) => ["Theme: " + t, () => setTheme(t), ""]),
 ];
@@ -2864,12 +3087,33 @@ $("#import-file").onchange = async (e) => {
   e.target.value = "";
   if (!file) return;
   try {
+    if (native && /\.vsix$/i.test(file.name) && (await installExtensionPackage(file))) return;
   } catch (error) {
     fail(error);
     return;
   }
   importContribution(file).catch(fail);
 };
+/** A VSIX with code becomes a registered extension; a theme-only one is data. */
+async function installExtensionPackage(file) {
+  const path = file.path;
+  if (!path) return false;
+  try {
+    const info = await invoke("extensions_install", { vsixPath: path });
+    notify(`Installed ${info.displayName} ${info.version}`);
+    const entry = await invoke("extensions_entry", { id: info.id });
+    const bridge = await ensureExtensionBridge();
+    await bridge.load(info, entry.folder, entry.manifest, extensionState(info.id));
+    addManifestCommands(entry.manifest);
+    refreshExtensionCommands();
+    renderSide().catch(fail);
+    return true;
+  } catch (error) {
+    // A theme package has no extension code, so it falls through to the data path.
+    if (String(error?.message || error).includes("publisher")) return false;
+    throw error;
+  }
+}
 function resize(handle, axis, property, lo, hi, calc) {
   $(handle).onpointerdown = (e) => {
     if (e.button !== 0) return;
@@ -2931,6 +3175,10 @@ window.addEventListener(
     else if (mod && k === "`") fn = () => showPanel("Terminal");
     else if (mod && k === ",") fn = () => setView("Settings");
     else if (k === "f5") fn = runActive;
+    else if (!mod && !e.altKey && extensionKeys.has(k) && e.key.length === 1) {
+      const command = extensionKeys.get(k);
+      fn = () => runExtensionCommand(command);
+    }
     if (fn) {
       e.preventDefault();
       Promise.resolve().then(fn).catch(fail);
