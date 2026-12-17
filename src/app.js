@@ -755,7 +755,8 @@ async function openWorkspace(path, { restore = false } = {}) {
       fail(e);
     }
     log("Opened workspace " + root);
-    await startWorkspaceServices();
+    // Language work needs the editor modules loaded, so wait for them first.
+    await ensureEditor();
     return true;
   } finally {
     workspaceBusy = false;
@@ -901,10 +902,6 @@ async function handleDrop(paths) {
     dropBusy = false;
     $("#drop-indicator").hidden = true;
   }
-}
-/** Called after a workspace is ready: language servers follow the folder. */
-async function startWorkspaceServices() {
-  if (!native || !root) return;
 }
 
 /** Ghost text starts only when a key exists and the setting is on; it is off by default. */
@@ -2321,7 +2318,9 @@ async function attachLanguage(f) {
   if (!native || !f?.model || isExternal(f.path)) return;
   if (!languageClients) {
     if (attachingClients) return attachingClients;
+    // The manager is built from the editor API, which may still be loading.
     attachingClients = (async () => {
+      await ensureEditor();
       const [{ createLanguageClients }, { SERVERS }, { listen }] = await Promise.all([
         import("./lsp-manager.js"),
         import("./lsp-servers.js"),
@@ -2353,7 +2352,8 @@ async function attachLanguage(f) {
 }
 /** Restarts servers after a settings change; `keep` limits it to one language. */
 async function restartLanguage(keep = "") {
-  if (!languageClients) return;
+  if (!native || !root) return;
+  await attachLanguage([...opened.values()][0]);
   if (keep) await languageClients.stopLanguage(keep);
   else await languageClients.stopAll();
   for (const f of opened.values()) if (!keep || f.model?.getLanguageId() === keep) await attachLanguage(f);
