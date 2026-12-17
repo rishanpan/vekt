@@ -15,6 +15,7 @@ import {
   deleteIconTheme,
 } from "./contributions.js";
 import { extensionKind } from "./marketplace.js";
+import { createAiSettings } from "./settings-ai.js";
 const $ = (s) => document.querySelector(s),
   el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -42,6 +43,13 @@ const defaults = {
   fontLigatures: false,
   tabSize: 4,
   editorTheme: "",
+  // Off by default: ghost text only appears once a key is saved and it is switched on.
+  "ai.inline.enabled": false,
+  "ai.inline.model": "",
+  "ai.inline.debounceMs": 350,
+  "ai.inline.maxLines": 3,
+  "ai.codemonkeyModel": "",
+  "ai.hostModel": "",
 };
 let settings = { ...defaults };
 try {
@@ -891,6 +899,58 @@ function hideSettings() {
   $("#settings-page").hidden = true;
   activity();
 }
+function addAiSettings(add) {
+  if (!native) {
+    add("AI", [
+      ["OpenRouter Key", "Available in the desktop app.", el("span", "setting-value", "Desktop only")],
+    ]);
+    return;
+  }
+  let picks = null;
+  const panel = createAiSettings({
+    el,
+    invoke,
+    fail,
+    settings,
+    settingsSave,
+    notify,
+    onModels: () => renderModelPicks(),
+  });
+  const renderModelPicks = () => {
+    if (!picks) return;
+    const next = panel.modelsEditor();
+    picks.replaceWith(next);
+    picks = next;
+  };
+  const keyEditor = panel.keyEditor();
+  add("AI", [
+    [
+      "OpenRouter Key",
+      "Stored in the system keychain and used for inline completions and Codemonkey.",
+      keyEditor,
+    ],
+    [
+      "Models",
+      "Prices are per million tokens. Cheapest first.",
+      (() => {
+        picks = panel.modelsEditor();
+        return picks;
+      })(),
+    ],
+    [
+      "Inline Completion",
+      "Suggest the next line as grey text after you stop typing. Tab accepts, Escape dismisses.",
+      toggle("Inline completion", settings["ai.inline.enabled"], (v) => {
+        settings["ai.inline.enabled"] = v;
+        settingsSave();
+      }),
+    ],
+  ]);
+  panel.start().then((status) => {
+    keyEditor.append(status);
+    renderModelPicks();
+  });
+}
 function showSettings() {
   settingsOpen = true;
   activity();
@@ -1095,6 +1155,7 @@ function showSettings() {
       ),
     ],
   ]);
+  addAiSettings(add);
   add("Files & Workspace", [
     [
       "Restore Workspace",
