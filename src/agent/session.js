@@ -67,6 +67,13 @@ function friendlyError(error) {
   return text.split("\n")[0].slice(0, 300);
 }
 
+/** The provider reports errors as an object, so its message is read, not stringified. */
+function providerError(error) {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  return String(error?.message || error?.error || error?.code || "Codemonkey could not finish that turn.");
+}
+
 export async function createSession({ root, key, model, emit }) {
   const journal = createJournal();
   const approvals = createApprovals();
@@ -117,7 +124,7 @@ export async function createSession({ root, key, model, emit }) {
       const inner = event.assistantMessageEvent;
       if (inner?.type === "text_delta") emit({ type: "text_delta", text: inner.delta });
       else if (inner?.type === "thinking_delta") emit({ type: "thinking_delta", text: inner.delta });
-      else if (inner?.type === "error") emit({ type: "error", message: String(inner.error || "") });
+      else if (inner?.type === "error") emit({ type: "error", message: providerError(inner.error) });
       return;
     }
     if (event.type === "tool_execution_start")
@@ -126,7 +133,12 @@ export async function createSession({ root, key, model, emit }) {
       emit({ type: "tool_update", toolCallId: event.toolCallId, text: String(event.partialResult ?? "") });
     else if (event.type === "tool_execution_end")
       emit({ type: "tool_end", toolCallId: event.toolCallId, tool: event.toolName, isError: !!event.isError });
-    else if (event.type === "agent_end") emit({ type: "turn_end" });
+    else if (event.type === "message_end") {
+      // A provider failure arrives as a finished message with a stop reason,
+      // not as an event of its own, so the panel is told why the turn was empty.
+      const failure = event.message?.stopReason === "error" ? event.message.errorMessage : "";
+      if (failure) emit({ type: "error", message: providerError(failure) });
+    } else if (event.type === "agent_end") emit({ type: "turn_end" });
   }
 
   async function prompt(text) {
