@@ -21,7 +21,8 @@
     "pdfjs-dist": "^4.10.38",
     "fflate": "^0.8.2",
     "pyright": "1.1.407",
-    "shiki": "3.22.0"
+    "shiki": "3.22.0",
+    "@mariozechner/pi-coding-agent": "0.73.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
