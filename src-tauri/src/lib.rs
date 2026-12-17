@@ -1,3 +1,4 @@
+mod agent;
 mod ai;
 mod exthost;
 mod extensions;
@@ -458,6 +459,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(lsp::LspState::default())
         .manage(exthost::ExtHostState::default())
+        .manage(agent::AgentState::default())
         .manage(Workspace(Mutex::new(None)))
         .manage(ExternalFiles(Mutex::new(HashMap::new())))
         .manage(terminal::TerminalState(Mutex::new(HashMap::new())))
@@ -471,8 +473,12 @@ pub fn run() {
             exthost::ext_start,
             exthost::ext_send,
             exthost::ext_stop,
+            agent::agent_start,
+            agent::agent_send,
+            agent::agent_stop,
             ai::ai_models,
             ai::ai_status,
+            ai::ai_agent_models,
             secrets::secrets_set,
             secrets::secrets_get,
             secrets::secrets_delete,

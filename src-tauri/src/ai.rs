@@ -114,6 +114,14 @@ pub async fn ai_models(name: String) -> Result<Vec<Value>, String> {
   .map_err(|e| e.to_string())?
 }
 
+/// The models the coding agent knows how to drive, without the key: the picker
+/// for Codemonkey must offer only what the agent can actually use.
+#[tauri::command]
+pub fn ai_agent_models() -> Vec<Value> {
+  let list = include_str!("../agent-models.json");
+  serde_json::from_str::<Vec<Value>>(list).unwrap_or_default()
+}
+
 /// Reprints the key hint for the settings row without handing the key itself to the page.
 #[tauri::command]
 pub async fn ai_status(name: String) -> Result<Value, String> {

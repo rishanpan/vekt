@@ -40,7 +40,10 @@
     "resources": [
       "resources/pyright/",
       "resources/lsp/",
-      "resources/ext-host/"
+      "resources/ext-host/",
+      "resources/agent/",
+      "resources/agent-wire.js",
+      "resources/node_modules/"
     ],
     "windows": {
       "nsis": {
