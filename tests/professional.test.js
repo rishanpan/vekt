@@ -10,7 +10,7 @@ import {
   saveContributions,
 } from "../src/contributions.js";
 import { scopeFor } from "../src/textmate.js";
-import { createPythonClient } from "../src/lsp.js";
+import { createLanguageClients } from "../src/lsp-manager.js";
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 test("safe single-file runner: PowerShell quoting, explicit interpreter and unsupported files", () => {
   assert.equal(runCommand("src/it's mine.py"), "python './src/it''s mine.py'\r");
@@ -157,8 +157,8 @@ test("close permission, close dialog, and dual dirty-indicator synchronization w
   assert.match(read("index.html"), /id="close-dialog"/);
   assert.match(read("index.html"), /id="run-active"/);
 });
-// Client side of the Pyright protocol, run against a fake server.
-test("Pyright client initializes, synchronizes edits, publishes diagnostics, completes and stops", async () => {
+// Client side of the language server protocol, run against a fake server.
+test("language client initializes, synchronizes edits, publishes diagnostics, completes and stops", async () => {
   const events = new Map(),
     calls = [],
     providers = {},
@@ -168,7 +168,10 @@ test("Pyright client initializes, synchronizes edits, publishes diagnostics, com
     text = "a = 1",
     change = () => {},
     generation;
-  const uri = { toString: () => "file:///workspace/a.py" };
+  const uri = {
+    toString: () => "file:///workspace/a.py",
+    fsPath: "/workspace/a.py",
+  };
   const model = {
     uri,
     getLanguageId: () => "python",
@@ -183,7 +186,8 @@ test("Pyright client initializes, synchronizes edits, publishes diagnostics, com
       };
     },
     isDisposed: () => false,
-    getWordUntilPosition: () => ({ startColumn: 1, endColumn: 2 }),
+    getOptions: () => ({ tabSize: 4 }),
+    getWordUntilPosition: () => ({ word: "a", startColumn: 1, endColumn: 2 }),
   };
   const langs = {
     CompletionItemKind: { Text: 18, Function: 1 },
@@ -201,25 +205,47 @@ test("Pyright client initializes, synchronizes edits, publishes diagnostics, com
       providers[name] = p;
       return { dispose() {} };
     };
-  const emit = (message) => events.get("vekt-lsp")?.({ payload: { generation, message } });
-  const client = createPythonClient({
+  const emit = (message) =>
+    events.get("vekt-lsp")?.({ payload: { lang: "python", generation, message } });
+  const clients = createLanguageClients({
     monaco: {
       languages: langs,
       Uri: { parse: (x) => x },
-      editor: { setModelMarkers: (model, owner, m) => markers.push(m), getModel: () => model },
+      editor: {
+        setModelMarkers: (target, owner, list) => markers.push(list),
+        getModel: (x) => (x === uri ? model : null),
+        getModels: () => [model],
+      },
     },
     listen: async (name, cb) => {
       events.set(name, cb);
       return () => events.delete(name);
     },
-    status: (x) => status.push(x),
+    status: (lang, label, state) => status.push(`${label}: ${state}`),
+    uriFor: (path) => `file:///workspace${path ? "/" + path : ""}`,
+    exists: (path) => ["pyproject.toml", "src/lib.py"].includes(path),
+    settings: () => ({}),
+    servers: { python: { label: "Pyright", args: ["--stdio"] } },
     invoke: async (cmd, args) => {
       calls.push({ cmd, args });
       if (cmd === "lsp_start") generation = args.generation;
       if (cmd === "lsp_send") {
         const m = args.message;
         if (m.id !== undefined && m.method === "initialize")
-          queueMicrotask(() => emit({ jsonrpc: "2.0", id: m.id, result: { capabilities: {} } }));
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: m.id,
+              result: {
+                capabilities: {
+                  completionProvider: { triggerCharacters: ["."] },
+                  hoverProvider: true,
+                  definitionProvider: true,
+                  publishDiagnostics: true,
+                },
+              },
+            }),
+          );
         if (m.id !== undefined && m.method === "textDocument/completion")
           queueMicrotask(() =>
             emit({
@@ -231,9 +257,14 @@ test("Pyright client initializes, synchronizes edits, publishes diagnostics, com
       }
     },
   });
-  await client.attach(model, "file:///workspace");
-  assert(status.includes("Pyright: ready"));
-  assert(calls.some((c) => c.args?.message?.method === "textDocument/didOpen"));
+  await clients.attach(model);
+  assert(status.includes("Pyright: starting"), "status: " + JSON.stringify(status));
+  assert(status.includes("Pyright: ready"), "status: " + JSON.stringify(status));
+  const opened = calls.find((c) => c.args?.message?.method === "textDocument/didOpen");
+  assert.equal(opened.args.lang, "python");
+  assert.equal(opened.args.message.params.textDocument.uri, "file:///workspace/a.py");
+  // The server starts in the folder the markers point at, which is the workspace here.
+  assert.equal(calls.find((c) => c.cmd === "lsp_start").args.cwd, "/workspace");
   version++;
   text = 'a = "x"';
   change();
@@ -265,8 +296,8 @@ test("Pyright client initializes, synchronizes edits, publishes diagnostics, com
     },
   });
   assert.equal(markers.at(-1)[0].message, "Test diagnostic");
-  await client.detach(model);
+  await clients.detach(model);
   assert.deepEqual(markers.at(-1), []);
-  await client.stop();
+  await clients.stopAll();
   assert(calls.some((c) => c.cmd === "lsp_stop"));
 });

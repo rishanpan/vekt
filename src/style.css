@@ -1351,7 +1351,7 @@ input::placeholder {
   fill: currentColor;
   stroke-width: 1.2;
 }
-#python-status {
+#server-status {
   max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1646,7 +1646,7 @@ input::placeholder {
     grid-template-columns: 140px minmax(0, 1fr);
     gap: 20px;
   }
-  #python-status {
+  #server-status {
     max-width: 120px;
   }
   .settings-link {

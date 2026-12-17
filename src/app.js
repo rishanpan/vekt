@@ -16,6 +16,7 @@ import {
 } from "./contributions.js";
 import { extensionKind } from "./marketplace.js";
 import { createAiSettings } from "./settings-ai.js";
+import { serverIds, serverLabel, languageName } from "./lsp-roots.js";
 const $ = (s) => document.querySelector(s),
   el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -43,6 +44,7 @@ const defaults = {
   fontLigatures: false,
   tabSize: 4,
   editorTheme: "",
+  formatOnSave: false,
   // Off by default: ghost text only appears once a key is saved and it is switched on.
   "ai.inline.enabled": false,
   "ai.inline.model": "",
@@ -101,8 +103,9 @@ let workspaceBusy = false,
   sideWidth = 246,
   panelHeight = 228;
 let outlineTimer,
-  pythonClient,
-  pythonStatus = "Python analysis: idle",
+  languageClients,
+  attachingClients = null,
+  serverStates = {},
   marketQuery = "",
   marketAbort;
 const pendingSaves = new Map(),
@@ -714,7 +717,7 @@ async function openWorkspace(path, { restore = false } = {}) {
     await Promise.allSettled([...pendingSaves.values()]);
     await terminalBridge?.stop();
     terminalBridge = undefined;
-    await pythonClient?.stop();
+    await languageClients?.stopAll();
     const next = await invoke("workspace_open", { path }); // commit native root before discarding tabs
     closeSplit();
     hideSettings();
@@ -898,6 +901,37 @@ function hideSettings() {
   settingsOpen = false;
   $("#settings-page").hidden = true;
   activity();
+}
+/** Settings rows for every language server: on/off and an optional own path. */
+function languageServerRows() {
+  const rows = [];
+  for (const id of serverIds) {
+    const label = serverLabel(id);
+    rows.push([
+      `${label} Server`,
+      `Completion, diagnostics and navigation for ${languageName(id)} files.`,
+      toggle(`${label} server`, settings[`lsp.${id}.enabled`] !== false, async (v) => {
+        settings[`lsp.${id}.enabled`] = v;
+        settingsSave();
+        await restartLanguage(v ? "" : id);
+      }),
+    ]);
+    const pathInput = el("input");
+    pathInput.type = "text";
+    pathInput.spellcheck = false;
+    pathInput.placeholder = "Use the bundled or PATH program";
+    pathInput.value = settings[`lsp.${id}.path`] || "";
+    pathInput.setAttribute("aria-label", `${label} program`);
+    pathInput.onchange = async () => {
+      settings[`lsp.${id}.path`] = pathInput.value.trim();
+      settingsSave();
+      await restartLanguage(id);
+    };
+    const wrap = el("label");
+    wrap.append(pathInput);
+    rows.push([`${label} Program`, "Optional path to the server program, with arguments if it needs any.", wrap]);
+  }
+  return rows;
 }
 function addAiSettings(add) {
   if (!native) {
@@ -1114,10 +1148,9 @@ function showSettings() {
   interpreterInput.onchange = async () => {
     settings.pythonInterpreter = interpreterInput.value.trim();
     settingsSave();
-    await pythonClient?.stop();
-    if (settings.pythonAnalysis)
-      for (const f of opened.values())
-        await attachPython(f).catch((e) => setPythonStatus("Pyright: " + e.message));
+    // The interpreter is read by the server at start, so it needs a restart.
+    await languageClients?.stopAll();
+    for (const f of opened.values()) if (f.model?.getLanguageId() === "python") await attachLanguage(f);
   };
   interpreter.append(interpreterInput);
   add("Languages · Python", [
@@ -1128,16 +1161,25 @@ function showSettings() {
     ],
     [
       "Python Analysis",
-      "Enable the local Pyright language server for completion, diagnostics and navigation. Requires Node.js.",
+      "Completion, diagnostics and navigation from the bundled Pyright server.",
       toggle("Python analysis", settings.pythonAnalysis, async (v) => {
         settings.pythonAnalysis = v;
+        settings["lsp.python.enabled"] = v;
         settingsSave();
-        if (!v) {
-          await pythonClient?.stop();
-          setPythonStatus("Python analysis: disabled");
-        } else for (const f of opened.values()) await attachPython(f);
+        await restartLanguage(v ? "python" : "");
       }),
     ],
+  ]);
+  add("Languages · Servers", [
+    [
+      "Format On Save",
+      "Run the language server's formatter when a file is saved.",
+      toggle("Format on save", settings.formatOnSave, (v) => {
+        settings.formatOnSave = v;
+        settingsSave();
+      }),
+    ],
+    ...languageServerRows(),
   ]);
   add("Terminal", [
     [
@@ -1250,7 +1292,7 @@ async function setupNative() {
       }
       persistSession();
       closing = true;
-      await Promise.allSettled([pythonClient?.stop(), terminalBridge?.stop()]);
+      await Promise.allSettled([languageClients?.dispose(), terminalBridge?.stop()]);
       await win.destroy();
     } catch (e) {
       closing = false;
@@ -1454,7 +1496,7 @@ async function openFile(path, line, { record = true } = {}) {
         .catch((e) =>
           console.warn("Advanced highlighting unavailable; using standard highlighting.", e),
         );
-      attachPython(f).catch((e) => setPythonStatus("Pyright: " + e.message));
+      attachLanguage(f);
       f.model.updateOptions?.({ tabSize: settings.tabSize });
       if (f.viewState) editor.restoreViewState(f.viewState);
       $("#language").textContent = f.model.getLanguageId();
@@ -1504,6 +1546,12 @@ function renderPreviewCode(f, line) {
 }
 async function saveDocument(f) {
   if (!f || f.viewer || workspaceBusy) return false;
+  // Formatting runs through the model, so the saved bytes match the tab.
+  if (settings.formatOnSave && f.model && !isExternal(f.path)) {
+    try {
+      if (await languageClients?.formatModel(f.model)) f.dirty = true;
+    } catch {}
+  }
   if (pendingSaves.has(f.path)) {
     await pendingSaves.get(f.path);
     if (workspaceBusy || opened.get(f.path) !== f) return false;
@@ -1558,7 +1606,7 @@ async function closeTab(path) {
     closeViewer();
     active = "";
   }
-  await pythonClient?.detach(f.model);
+  await languageClients?.detach(f.model);
   f.listener?.dispose();
   f.model?.dispose();
   opened.delete(path);
@@ -2208,47 +2256,58 @@ async function removeContribution(id) {
   registerAllContributions();
   renderSide();
 }
-function setPythonStatus(text) {
-  if (/^Pyright: /.test(text) && !/^Pyright: (ready|starting)$/.test(text)) {
-    const reason = text.slice(9);
-    text =
-      "Python language server not running (" +
-      (/node/i.test(reason) && /launch|PATH|not found|os error 2/i.test(reason)
-        ? "Node.js not found"
-        : reason) +
-      "). Word suggestions only.";
-  } else if (text === "Python analysis: idle" && native && settings.pythonAnalysis === false)
-    text = "Python language server off";
-  pythonStatus = text;
-  const e = $("#python-status");
-  e.textContent = text;
-  e.title = text;
+/** The status bar line reads like "Pyright: ready · rust-analyzer: not found". */
+function setServerStatus(languageId, label, state) {
+  const text = String(state || "");
+  serverStates[label] = text === "ready" || text === "starting" || text === "stopped" ? "" : `${label}: ${text}`;
+  if (text) serverStates[label] = `${label}: ${text}`;
+  const line = Object.values(serverStates).filter(Boolean).join(" · ");
+  const shown = line || "Language servers: idle";
+  for (const e of document.querySelectorAll(".server-status")) {
+    e.textContent = shown;
+    e.title = shown;
+  }
 }
-async function attachPython(f) {
-  if (
-    !native ||
-    !settings.pythonAnalysis ||
-    !f?.model ||
-    f.model.getLanguageId() !== "python" ||
-    isExternal(f.path)
-  )
-    return;
-  if (!pythonClient) {
-    const [{ createPythonClient }, { listen }] = await Promise.all([
-      import("./lsp.js"),
-      import("@tauri-apps/api/event"),
-    ]);
-    if (!pythonClient)
-      pythonClient = createPythonClient({
+async function attachLanguage(f) {
+  if (!native || !f?.model || isExternal(f.path)) return;
+  if (!languageClients) {
+    if (attachingClients) return attachingClients;
+    attachingClients = (async () => {
+      const [{ createLanguageClients }, { SERVERS }, { listen }] = await Promise.all([
+        import("./lsp-manager.js"),
+        import("./lsp-servers.js"),
+        import("@tauri-apps/api/event"),
+      ]);
+      // A second file opened while the module loads must not build a second manager.
+      if (languageClients) return languageClients;
+      languageClients = createLanguageClients({
         monaco: editorAPI.monaco,
         invoke,
         listen,
-        status: setPythonStatus,
-        interpreter: () => settings.pythonInterpreter,
+        status: setServerStatus,
+        // Relative path in, Monaco model URI out: the same URI the editor uses.
+        uriFor: (path) => editorAPI.modelUri(root, path, false).toString(),
+        servers: SERVERS,
+        exists: (path) => fileIndex.includes(path),
+        settings: () => settings,
       });
+      return languageClients;
+    })();
+    try {
+      await attachingClients;
+    } finally {
+      attachingClients = null;
+    }
   }
   if (opened.get(f.path) !== f) return;
-  await pythonClient.attach(f.model, editorAPI.modelUri(root, "").toString().replace(/\/$/, ""));
+  await languageClients.attach(f.model);
+}
+/** Restarts servers after a settings change; `keep` limits it to one language. */
+async function restartLanguage(keep = "") {
+  if (!languageClients) return;
+  if (keep) await languageClients.stopLanguage(keep);
+  else await languageClients.stopAll();
+  for (const f of opened.values()) if (!keep || f.model?.getLanguageId() === keep) await attachLanguage(f);
 }
 function renderMarketplace(host, tools) {
   marketAbort?.abort();
@@ -2639,10 +2698,10 @@ bind("#language", async () => {
     ok: "Change",
   });
   if (names.includes(chosen)) {
-    pythonClient?.detach(m).catch(fail);
+    languageClients?.detach(m).catch(fail);
     editorAPI.monaco.editor.setModelLanguage(m, chosen);
     editorAPI.enhanceLanguage?.(chosen).catch((e) => console.warn(e));
-    attachPython(opened.get(active)).catch((e) => setPythonStatus("Pyright: " + e.message));
+    attachLanguage(opened.get(active));
     $("#language").textContent = chosen;
   }
 });
