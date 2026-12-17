@@ -41,8 +41,7 @@
       "resources/pyright/",
       "resources/lsp/",
       "resources/agent/",
-      "resources/agent-wire.js",
-      "resources/node_modules/"
+      "resources/agent-wire.js"
     ],
     "windows": {
       "nsis": {
