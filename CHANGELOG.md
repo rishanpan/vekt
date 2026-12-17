@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+- IntelliSense for TypeScript, JavaScript, HTML, CSS and JSON next to Python, each in its own language server, with servers bundled in the app instead of downloaded
+- Extensions that supply themes and snippets can be installed, and an extension host runs their commands and completions
+- Codemonkey, a coding assistant in a side panel: it reads and searches your files, proposes edits as diffs you accept or reject, and runs shell commands only after you allow them
+- Inline completions: the next line appears as grey text when you pause, Tab accepts it and Escape dismisses it
+- The OpenRouter key is kept in the system keychain, and no key ever reaches the editor page
+- Undo after a Codemonkey change restores the file as it was before that turn
+
 ## 0.1.5
 - Fixed Python completions: Vekt told Pyright it supports workspace folders, which made Pyright stall and never answer, so no suggestions appeared
 - Word-based suggestions are on as a fallback, and the status bar says why the Python language server is not running
