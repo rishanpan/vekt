@@ -21,7 +21,6 @@ hex = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 keyring = { version = "3", default-features = false, features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 ureq = { version = "3", features = ["json"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus-secret-service = { version = "4", features = ["crypto-rust"] }

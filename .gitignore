@@ -4,7 +4,6 @@ src-tauri/target/
 public/material-icons/
 /src-tauri/resources/pyright/
 /src-tauri/resources/lsp/
-/src-tauri/resources/ext-host/
 /src-tauri/resources/agent/
 /src-tauri/resources/agent-wire.js
 /src-tauri/resources/node_modules/
