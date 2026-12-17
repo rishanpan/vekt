@@ -21,13 +21,8 @@ const LANGUAGES: &[&str] = &[
   "python",
   "typescript",
   "javascript",
-  "html",
-  "css",
   "json",
   "rust",
-  "c",
-  "cpp",
-  "go",
 ];
 
 struct Server {

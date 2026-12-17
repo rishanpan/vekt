@@ -5,12 +5,7 @@ export const MARKERS = {
   typescript: ["tsconfig.json", "jsconfig.json", "package.json"],
   javascript: ["tsconfig.json", "jsconfig.json", "package.json"],
   rust: ["Cargo.toml"],
-  c: ["compile_commands.json", ".clangd", "CMakeLists.txt"],
-  cpp: ["compile_commands.json", ".clangd", "CMakeLists.txt"],
-  go: ["go.mod", "go.work"],
   python: ["pyproject.toml", "setup.py", "requirements.txt", ".git"],
-  html: [".git"],
-  css: [".git"],
   json: [".git"],
 };
 
@@ -49,13 +44,8 @@ export const SERVER_LABELS = {
   python: "Pyright",
   typescript: "TypeScript",
   javascript: "TypeScript",
-  html: "HTML",
-  css: "CSS",
   json: "JSON",
   rust: "rust-analyzer",
-  c: "clangd",
-  cpp: "clangd",
-  go: "gopls",
 };
 
 export const serverIds = Object.keys(SERVER_LABELS);
@@ -66,13 +56,8 @@ const LANGUAGE_NAMES = {
   python: "Python",
   typescript: "TypeScript",
   javascript: "JavaScript",
-  html: "HTML",
-  css: "CSS",
   json: "JSON",
   rust: "Rust",
-  c: "C",
-  cpp: "C++",
-  go: "Go",
 };
 
 export const languageName = (languageId) => LANGUAGE_NAMES[languageId] || languageId;
