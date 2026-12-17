@@ -50,7 +50,7 @@ const defaults = {
   "ai.inline.model": "",
   "ai.inline.debounceMs": 350,
   "ai.inline.maxLines": 3,
-  "ai.codemonkeyModel": "",
+  "ai.codemonkeyModel": "deepseek/deepseek-v4.1-flash-1017",
   "ai.hostModel": "",
 };
 let settings = { ...defaults };
@@ -2804,6 +2804,10 @@ let commands = [
   ["File: Open File", chooseFiles, "Ctrl+O"],
   ...Object.keys(themes).map((t) => ["Theme: " + t, () => setTheme(t), ""]),
 ];
+// Any OpenRouter id works, because the sidecar passes unknown ids through, so
+// the picker is a list of suggestions rather than a closed set.
+const CODEMONKEY_DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
+
 /** Codemonkey: the panel, its sidecar, and the commands the two share. */
 async function ensureAgent() {
   if (!native) return null;
@@ -2813,7 +2817,7 @@ async function ensureAgent() {
     const { createAgentClient } = await import("./agent-client.js");
     const { listen } = await import("@tauri-apps/api/event");
     agentModels = await invoke("ai_agent_models").catch(() => []);
-    const chosen = settings["ai.codemonkeyModel"] || agentModels[0]?.id || "";
+    const chosen = settings["ai.codemonkeyModel"] || CODEMONKEY_DEFAULT_MODEL;
     if (!agentPanel) {
       const { createAgentPanel } = await import("./agent-panel.js");
       agentPanel = createAgentPanel({
