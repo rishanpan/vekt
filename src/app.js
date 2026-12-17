@@ -1003,7 +1003,7 @@ function languageServerRows(toggle) {
   }
   return rows;
 }
-function addAiSettings(add) {
+function addAiSettings(add, toggle) {
   if (!native) {
     add("AI", [
       ["OpenRouter Key", "Available in the desktop app.", el("span", "setting-value", "Desktop only")],
@@ -1260,7 +1260,7 @@ function showSettings() {
       ),
     ],
   ]);
-  addAiSettings(add);
+  addAiSettings(add, toggle);
   add("Files & Workspace", [
     [
       "Restore Workspace",

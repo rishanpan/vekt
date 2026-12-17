@@ -95,21 +95,19 @@ fn app_root(app: &AppHandle) -> PathBuf {
     }
 }
 
-/// Only a name the keyring holds reaches the sidecar, and only through the
-/// environment of its own process.
-fn api_key() -> Result<String, String> {
-    tauri::async_runtime::block_on(super::secrets::secrets_get("openrouter".into()))
-}
-
 #[tauri::command]
-pub fn agent_start(
+pub async fn agent_start(
     app: AppHandle,
-    state: State<AgentState>,
+    state: State<'_, AgentState>,
     generation: u64,
     model: String,
 ) -> Result<(), String> {
     let root = super::opened_root(&app, "workspace")?;
-    let key = api_key().unwrap_or_default();
+    // The keychain read must not run on the UI thread: without a running secret
+    // service the call blocks on a D-Bus round trip with no answer.
+    let key = super::secrets::secrets_get("openrouter".into())
+        .await
+        .unwrap_or_default();
     let mut slot = state.0.lock().map_err(err)?;
     *slot = None;
     let mut command = Command::new(find_node());
@@ -165,7 +163,7 @@ pub fn agent_start(
 
 #[tauri::command]
 pub fn agent_send(
-    state: State<AgentState>,
+    state: State<'_, AgentState>,
     generation: u64,
     message: Value,
 ) -> Result<(), String> {
@@ -184,7 +182,7 @@ pub fn agent_send(
 }
 
 #[tauri::command]
-pub fn agent_stop(state: State<AgentState>) -> Result<(), String> {
+pub fn agent_stop(state: State<'_, AgentState>) -> Result<(), String> {
     let mut lock = state.0.lock().map_err(err)?;
     *lock = None;
     Ok(())

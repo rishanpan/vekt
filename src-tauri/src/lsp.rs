@@ -150,7 +150,16 @@ fn resolve_program(app: &AppHandle, program: &str) -> Result<PathBuf, String> {
     }
     return Err(format!("Language server is missing from the app resources: {program}"));
   }
-  // A bare name is a program the user installed and put on PATH.
+  // A bare name is a program the user installed and put on PATH. Command
+  // spawning does not search PATH for a bare name, so it is resolved here.
+  if let Some(paths) = std::env::var_os("PATH") {
+    for dir in std::env::split_paths(&paths) {
+      let candidate = dir.join(&given);
+      if candidate.is_file() {
+        return Ok(candidate);
+      }
+    }
+  }
   Ok(given)
 }
 
