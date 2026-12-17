@@ -15,22 +15,29 @@ const item = {
   name: "tools",
 };
 
-test("supported contributions are classified from the actual manifest keys", () => {
-  for (const key of ["themes", "iconThemes", "languages", "snippets"]) {
+test("data-only contribution points need no code and are fully supported", () => {
+  for (const key of ["themes", "iconThemes", "snippets", "keybindings", "commands"]) {
     assert.equal(classifySupport({ [key]: [{ id: "sample" }] }), "Supported");
   }
-  assert.match(supportInfo({ themes: [{}] }).reason, /color themes/);
+  assert.match(supportInfo({ themes: [{}] }).reason, /themes/);
+});
+
+test("a package that ships code is experimental even with safe contributions", () => {
+  assert.equal(classifySupport({ hasMain: true, commands: [{ command: "example" }] }), "Experimental");
+  assert.match(supportInfo({ hasMain: true }).reason, /runs code/);
 });
 
 test("experimental contributions take precedence over supported ones", () => {
   assert.equal(classifySupport({ program: {}, themes: [{}] }), "Experimental");
   assert.equal(classifySupport({ notebooks: [{}] }), "Experimental");
-  assert.equal(classifySupport({ extensionKind: ["workspace"], snippets: [{}] }), "Experimental");
+  assert.equal(classifySupport({ extensionKind: ["workspace"], snippets: [{}], hasMain: true }), "Experimental");
   assert.match(supportInfo({ extensionKind: ["workspace"] }).reason, /workspace/);
 });
 
 test("unsupported manifests do not acquire a supported badge", () => {
-  assert.equal(classifySupport({ commands: [{ command: "example" }] }), "Unsupported");
+  assert.equal(classifySupport({ webviews: [{}] }), "Unsupported");
+  assert.equal(classifySupport({ terminal: [{}], themes: [{}] }), "Unsupported");
+  assert.equal(classifySupport({ debuggers: [{}] }), "Unsupported");
   assert.equal(classifySupport({ themes: [], extensionKind: ["ui"] }), "Unsupported");
   assert.equal(classifySupport({}), "Unsupported");
 });
@@ -54,7 +61,7 @@ test("manifestContributions reads the manifest and preserves real feature values
     return { ok: true, json: async () => manifest };
   };
   const contributions = await manifestContributions(item, { fetcher, signal });
-  assert.deepEqual(contributions, { ...manifest.contributes, extensionKind: ["workspace"] });
+  assert.deepEqual(contributions, { ...manifest.contributes, extensionKind: ["workspace"], hasMain: false });
   assert.deepEqual(featureGroups(contributions), [
     ["Commands", ["Run Sample (sample.run)"]],
     ["Languages", ["sample"]],

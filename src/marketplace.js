@@ -97,6 +97,8 @@ export async function manifestContributions(item, options = {}) {
   return {
     ...(c && typeof c === "object" && !Array.isArray(c) ? c : {}),
     extensionKind: manifest.extensionKind,
+    // Whether the package ships code decides how far its badge can go.
+    hasMain: Boolean(manifest.main || manifest.browser),
   };
 }
 
@@ -106,23 +108,32 @@ function hasContribution(value) {
   return Boolean(value);
 }
 
+// Contribution points that need no code to be honoured, and the ones that do.
+const SAFE_POINTS = ["themes", "iconThemes", "snippets", "keybindings", "commands"];
+// Notebooks stay experimental rather than unsupported, so they are absent here.
+const CODE_POINTS = ["webviews", "notebookRenderer", "debug", "debuggers", "task", "terminal", "sourceControl"];
+
 export function supportInfo(contributes = {}) {
   const c = contributes || {};
+  const blocked = CODE_POINTS.filter((key) => hasContribution(c[key]));
+  if (blocked.length)
+    return { label: "Unsupported", reason: "Needs APIs Vekt does not provide: " + blocked.join(", ") + "." };
+
+  // Code hooks outrank the safe list, so a package that needs one is never
+  // called supported just because it also ships a theme.
   const experimental = [];
+  if (c.hasMain) experimental.push("runs code");
   if (Object.hasOwn(c, "program")) experimental.push("programs");
   if (Object.hasOwn(c, "notebooks")) experimental.push("notebooks");
   if (Array.isArray(c.extensionKind) && c.extensionKind.includes("workspace"))
     experimental.push("workspace extension execution");
   if (experimental.length)
-    return { label: "Experimental", reason: "Experimental support for " + experimental.join(", ") + "." };
-  const supported = [
-    ["themes", "color themes"],
-    ["iconThemes", "icon themes"],
-    ["languages", "languages"],
-    ["snippets", "snippets"],
-  ].filter(([key]) => hasContribution(c[key])).map(([, label]) => label);
+    return { label: "Experimental", reason: "Experimental support: " + experimental.join(", ") + "." };
+
+  const supported = SAFE_POINTS.filter((key) => hasContribution(c[key]));
   if (supported.length)
     return { label: "Supported", reason: "Contributes " + supported.join(", ") + "." };
+
   return { label: "Unsupported", reason: "No supported or experimental manifest contributions." };
 }
 
