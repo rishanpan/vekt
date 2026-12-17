@@ -22,6 +22,9 @@ class EventEmitter {
   }
 }
 
+/** The VS Code API level this shim implements, so version gates pass honestly. */
+const API_VERSION = "1.84.0";
+
 function createShim(send, version, hooks = {}) {
   const request = (method, params) =>
     send({ jsonrpc: "2.0", id: send.nextId(), method, params });
@@ -226,6 +229,12 @@ function createShim(send, version, hooks = {}) {
   const window = {
     activeTextEditor: undefined,
     visibleTextEditors: [],
+    // A language client asks the user to reload through this, and it expects a
+    // promise for the chosen item, so it resolves like showInformationMessage.
+    showNotificationMessage: (title, message, ...items) =>
+      request("window/showMessage", { kind: "info", message: [title, message].filter((v) => v !== "").join(": "), items: strings(items) }).then(
+        (picked) => (picked === null || picked === undefined ? undefined : picked),
+      ),
     showInformationMessage: (message, ...items) => request("window/showMessage", { kind: "info", message, items: strings(items) }),
     showWarningMessage: (message, ...items) => request("window/showMessage", { kind: "warning", message, items: strings(items) }),
     showErrorMessage: (message, ...items) => request("window/showMessage", { kind: "error", message, items: strings(items) }),
@@ -246,6 +255,18 @@ function createShim(send, version, hooks = {}) {
         value: options?.value || "",
         password: !!options?.password,
       }).then((value) => value ?? undefined),
+    /**
+     * A decoration type is an identifier plus the style the page draws, so the
+     * host keeps no state the page would have to trust: every apply is a request.
+     */
+    createTextEditorDecorationType(options) {
+      const key = `deco-${send.nextId()}`;
+      return {
+        key,
+        ...options,
+        dispose: () => send({ jsonrpc: "2.0", method: "decorations/dispose", params: { key } }),
+      };
+    },
     createOutputChannel(name) {
       const channel = {
         name,
@@ -351,6 +372,37 @@ function createShim(send, version, hooks = {}) {
   let folders = [];
   let config = {};
 
+  /** Every default an installed extension declares, keyed by its full setting name. */
+  function declaredDefaults() {
+    const values = {};
+    for (const entry of exposes() || []) {
+      const contributed = entry?.packageJSON?.contributes?.configuration;
+      for (const block of Array.isArray(contributed) ? contributed : [contributed]) {
+        const properties = block?.properties;
+        if (!properties) continue;
+        for (const [name, meta] of Object.entries(properties)) {
+          if (!meta) continue;
+          if ("default" in meta) values[name] = meta.default;
+          // A declared array with no default is an empty array in VS Code, not
+          // undefined; extensions iterate it without a guard.
+          else if (meta.type === "array") values[name] = [];
+          else if (meta.type === "object") values[name] = {};
+        }
+      }
+    }
+    return values;
+  }
+
+  function defaultValue(section) {
+    const all = declaredDefaults();
+    const values = {};
+    for (const [name, value] of Object.entries(all)) {
+      if (!section) values[name] = value;
+      else if (name.startsWith(`${section}.`)) values[name.slice(section.length + 1)] = value;
+    }
+    return { values, all };
+  }
+
   const workspace = {
     get name() {
       return folders.length ? path.basename(folders[0].uri.fsPath) : "";
@@ -368,19 +420,37 @@ function createShim(send, version, hooks = {}) {
             .filter((entry) => entry && typeof entry === "object")
             .reduce((all, entry) => ({ ...all, ...entry }), {})
         : {};
+      // VS Code serves a setting's declared default when nobody has set it,
+      // and extensions treat a missing one as a bug: a pattern with no default
+      // reads as a string, so undefined breaks .trim() inside the extension.
+      const declared = defaultValue(section);
       return {
         get: (key, fallback) => {
-          if (key === undefined) return { ...values };
+          if (key === undefined) return { ...declared.values, ...values };
           const own = values[key];
           if (own !== undefined) return own;
           const dotted = section ? `${section}.${key}` : key;
+          if (declared.values[key] !== undefined) return declared.values[key];
           const all = Object.assign({}, ...Object.values(config));
-          return all[dotted] ?? all[key] ?? fallback;
+          const found = all[dotted] ?? all[key];
+          if (found !== undefined) return found;
+          return fallback;
         },
         has: (key) => workspace.getConfiguration(section).get(key) !== undefined,
-        inspect: () => undefined,
-        update: () =>
-          Promise.reject(new Error("Extensions cannot change Vekt settings.")),
+        inspect: (key) => ({
+          key: section ? `${section}.${key}` : key,
+          defaultValue: defaultValue(section).values[key],
+        }),
+        // A settings toggle inside an extension ("enable highlighting") is an
+        // update, so it is stored here and reported to the page that owns the
+        // setting file, rather than thrown back at the extension.
+        update: (key, value) => {
+          if (key === undefined) return Promise.resolve();
+          const id = section ? `${section}.${key}` : key;
+          values[key] = value;
+          send({ jsonrpc: "2.0", method: "config/update", params: { id, value } });
+          return Promise.resolve();
+        },
       };
     },
     asRelativePath(value) {
@@ -551,6 +621,139 @@ function createShim(send, version, hooks = {}) {
     }
   }
 
+  // Value types. A bundled extension (vscode-languageclient is the common one)
+  // subclasses several of these while it loads, so they must exist even when
+  // Vekt does not yet render the feature.
+  class CodeLens {
+    constructor(range, command) {
+      this.range = range;
+      this.command = command;
+    }
+    get isResolved() {
+      return !!this.command;
+    }
+  }
+  class CodeAction {
+    constructor(title, kind) {
+      this.title = title;
+      this.kind = kind;
+    }
+  }
+  class CodeActionKind {
+    constructor(value) {
+      this.value = value;
+    }
+    append(part) {
+      return new CodeActionKind(`${this.value}.${part}`);
+    }
+    intersects(other) {
+      return this.value === other.value || other.value.startsWith(`${this.value}.`);
+    }
+    contains(other) {
+      return this.intersects(other);
+    }
+  }
+  CodeActionKind.Empty = new CodeActionKind("");
+  CodeActionKind.QuickFix = new CodeActionKind("quickfix");
+  CodeActionKind.Refactor = new CodeActionKind("refactor");
+  CodeActionKind.RefactorExtract = new CodeActionKind("refactor.extract");
+  CodeActionKind.RefactorInline = new CodeActionKind("refactor.inline");
+  CodeActionKind.RefactorRewrite = new CodeActionKind("refactor.rewrite");
+  CodeActionKind.Source = new CodeActionKind("source");
+  CodeActionKind.SourceOrganizeImports = new CodeActionKind("source.organizeImports");
+  CodeActionKind.SourceFixAll = new CodeActionKind("source.fixAll");
+  class CodeLensList {
+    constructor(items = []) {
+      this._items = items;
+    }
+    set items(value) {
+      this._items = value || [];
+    }
+    get items() {
+      return this._items;
+    }
+  }
+  class DocumentLink {
+    constructor(range, target) {
+      this.range = range;
+      this.target = target;
+    }
+  }
+  class Color {
+    constructor(red, green, blue, alpha) {
+      Object.assign(this, { red, green, blue, alpha });
+    }
+  }
+  class ColorInformation {
+    constructor(range, color) {
+      this.range = range;
+      this.color = color;
+    }
+  }
+  class FoldingRange {
+    constructor(start, end, kind) {
+      this.start = start;
+      this.end = end;
+      this.kind = kind;
+    }
+  }
+  class SelectionRange {
+    constructor(range, parent) {
+      this.range = range;
+      this.parent = parent;
+    }
+  }
+  class SemanticTokensLegend {
+    constructor(tokenTypes = [], tokenModifiers = []) {
+      this.tokenTypes = tokenTypes;
+      this.tokenModifiers = tokenModifiers;
+    }
+  }
+  class SemanticTokens {
+    constructor(data, resultId) {
+      this.data = data;
+      this.resultId = resultId;
+    }
+  }
+  class SemanticTokensEdits {
+    constructor(edits, resultId) {
+      this.edits = edits;
+      this.resultId = resultId;
+    }
+  }
+  class InlineValueText {
+    constructor(range, text) {
+      this.range = range;
+      this.text = text;
+    }
+  }
+  class InlineValueVariableLookup {
+    constructor(range, variableName, caseSensitiveLookup = true) {
+      Object.assign(this, { range, variableName, caseSensitiveLookup });
+    }
+  }
+  class InlineValueEvaluatableExpression {
+    constructor(range, expression) {
+      this.range = range;
+      this.expression = expression;
+    }
+  }
+  class CallHierarchyItem {
+    constructor(kind, name, detail, uri, range, selectionRange) {
+      Object.assign(this, { kind, name, detail, uri, range, selectionRange });
+    }
+  }
+  class TypeHierarchyItem {
+    constructor(kind, name, detail, uri, range, selectionRange) {
+      Object.assign(this, { kind, name, detail, uri, range, selectionRange });
+    }
+  }
+  class TabInputText {
+    constructor(uri) {
+      this.uri = uri;
+    }
+  }
+
   class ThemeIcon {
     constructor(id) {
       this.id = id;
@@ -563,7 +766,9 @@ function createShim(send, version, hooks = {}) {
   let exposes = () => [];
 
   const api = {
-    version,
+    // Extensions gate on this as the VS Code API level, not on Vekt's release,
+    // so a language client asks for "^1.52.0" and gets a version that satisfies it.
+    version: API_VERSION,
     Uri,
     Position,
     Range,
@@ -582,6 +787,24 @@ function createShim(send, version, hooks = {}) {
     WorkspaceEdit,
     Document, // exported for the host to build providers' documents
     CompletionItem,
+    CodeAction,
+    CodeActionKind,
+    CodeLens,
+    CodeLensList,
+    DocumentLink,
+    Color,
+    ColorInformation,
+    FoldingRange,
+    SelectionRange,
+    SemanticTokensLegend,
+    SemanticTokens,
+    SemanticTokensEdits,
+    InlineValueText,
+    InlineValueVariableLookup,
+    InlineValueEvaluatableExpression,
+    CallHierarchyItem,
+    TypeHierarchyItem,
+    TabInputText,
     Diagnostic,
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     CompletionItemKind,
@@ -612,8 +835,28 @@ function createShim(send, version, hooks = {}) {
       all: undefined,
     },
     ExtensionKind: { UI: 1, Workspace: 2 },
-    ConfigurationTarget: { Global: 1, Workspace: 2 },
-    ConfigurationTargets: [1, 2],
+    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+    ConfigurationTargets: [1, 2, 3],
+    // Values are VS Code's own, so an extension that compares or stores them keeps working.
+    OverviewRulerLane: { Left: 1, Center: 2, Right: 4, Full: 7 },
+    DecorationRangeBehavior: {
+      OpenOpen: 0,
+      ClosedClosed: 1,
+      OpenClosed: 2,
+      ClosedOpen: 3,
+    },
+    TextEditorRevealType: { Default: 0, InCenter: 1, InCenterIfOutsideViewport: 2, AtTop: 3 },
+    TextEditorCursorStyle: { Line: 1, Block: 2, Underline: 3, LineThin: 4, BlockOutline: 5, UnderlineThin: 6 },
+    TextEditorLineNumbersStyle: { Off: 0, On: 1, Relative: 2 },
+    TextEditorSelectionChangeKind: { Keyboard: 1, Mouse: 2, Command: 3 },
+    ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3 },
+    ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
+    FileType: { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 },
+    QuickPickItemKind: { Separator: -1, Default: 0 },
+    UIKind: { Desktop: 1, Web: 2 },
+    ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
+    DiagnosticTag: { Unnecessary: 1, Deprecated: 2 },
+    IndentAction: { None: 0, Indent: 1, IndentOutdent: 2, Outdent: 3 },
   };
 
   // `extensions` needs to answer per extension, so it is wired by the host.

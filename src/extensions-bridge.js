@@ -242,7 +242,10 @@ export function createExtensionBridge({ invoke, listen, monaco: m, ui }) {
       await invoke("ext_start", { generation });
       const off = await listen("vekt-ext", (chunk) => {
         if (chunk.payload?.generation !== generation) return;
-        receive(chunk.payload.text);
+        // Rust parses the frame, so a message arrives as an object; a raw
+        // framed string is still accepted for an older host.
+        if (chunk.payload.message) handle(chunk.payload.message);
+        else receive(chunk.payload.text);
       });
       const exit = await listen("vekt-ext-exit", (event) => {
         if (event.payload?.generation !== generation) return;

@@ -5,7 +5,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { createRequire } = require("node:module");
+const Module = require("node:module");
+const { createRequire } = Module;
 const { readFrame, frame, reply, failure, isRequest, isReply, shouldActivate } = require("./protocol.cjs");
 const { createShim } = require("./vscode.cjs");
 
@@ -57,6 +58,8 @@ function createHost({ write, version = "0.2.0" }) {
     },
   });
 
+  installVscodeShim();
+
   const extensionList = () =>
     [...extensions.values()].map((entry) => ({
       id: entry.id,
@@ -73,9 +76,34 @@ function createHost({ write, version = "0.2.0" }) {
    * `vscode` resolves to the shim for extension code only. The page's request
    * is answered through `ask`, so an extension cannot call the editor directly.
    */
+  /**
+   * An extension splits across files, so every module inside its folder gets the
+   * shim, not only the entry: a helper that does require("vscode") must find it
+   * too. The folder is compared on the real path, so a nested node_modules in
+   * the extension resolves its own dependencies normally.
+   */
+  function installVscodeShim() {
+    const resolveFilename = Module._resolveFilename;
+    Module._resolveFilename = function (request, parent, ...rest) {
+      if (request === "vscode") {
+        const from = parent?.filename || "";
+        for (const entry of extensions.values()) {
+          if (from.startsWith(entry.folder + path.sep)) return "vscode";
+        }
+      }
+      return resolveFilename.call(this, request, parent, ...rest);
+    };
+    Module._load = new Proxy(Module._load, {
+      apply(target, thisArg, [request, parent, ...rest]) {
+        if (request === "vscode") return shim.api;
+        return Reflect.apply(target, thisArg, [request, parent, ...rest]);
+      },
+    });
+  }
+
   function requireFor(entry) {
-    const mainScript = path.join(entry.folder, entry.manifest.main.replace(/^\.\//, ""));
-    const base = createRequire(mainScript);
+    const mainScript = resolveMain(entry);
+    const base = createRequire(mainScript || path.join(entry.folder, "noop.js"));
     const extensionRequire = (id) => {
       if (id === "vscode") return shim.api;
       return base(id);
@@ -83,6 +111,28 @@ function createHost({ write, version = "0.2.0" }) {
     extensionRequire.resolve = base.resolve;
     extensionRequire.cache = base.cache;
     return extensionRequire;
+  }
+
+  /**
+   * `main` is a Node path, not a file name: published extensions write
+   * "./src/extension" for a file called extension.js, and a bare folder means
+   * its index.js. Resolved here once so the loader and `require` agree.
+   */
+  function resolveMain(entry) {
+    const main = entry.manifest?.main;
+    if (typeof main !== "string" || !main.trim()) return null;
+    const base = path.resolve(entry.folder, main.trim());
+    if (!base.startsWith(path.resolve(entry.folder))) return null;
+    const candidates = [base, `${base}.js`, `${base}.json`, `${base}.node`,
+      path.join(base, "index.js"), path.join(base, "index.json")];
+    for (const candidate of candidates) {
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // A missing candidate is the normal case; try the next one.
+      }
+    }
+    return null;
   }
 
   function stateStore(entry, kind) {
@@ -119,12 +169,18 @@ function createHost({ write, version = "0.2.0" }) {
       extensionMode: 3,
       environmentVariableCollection: { replace() {}, append() {}, clear() {} },
     };
-    const main = entry.manifest.main;
-    if (!main) {
+    if (!entry.manifest.main) {
       send({ jsonrpc: "2.0", method: "extension/activated", params: { id: entry.id } });
       return undefined;
     }
-    const script = path.join(entry.folder, entry.manifest.main.replace(/^\.\//, ""));
+    const script = resolveMain(entry);
+    if (!script) {
+      extensionFailed(
+        entry,
+        new Error(`Cannot find ${entry.manifest.main} inside the extension folder`),
+      );
+      return undefined;
+    }
     try {
       const module = { exports: {} };
       const wrapper = new Function(
