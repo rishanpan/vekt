@@ -479,6 +479,7 @@ pub fn run() {
             ai::ai_models,
             ai::ai_status,
             ai::ai_agent_models,
+            ai::ai_inline_complete,
             secrets::secrets_set,
             secrets::secrets_get,
             secrets::secrets_delete,

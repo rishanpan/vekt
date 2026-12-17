@@ -917,6 +917,38 @@ async function startWorkspaceServices() {
   await ensureExtensionBridge().catch((error) => notify(`Extensions: ${error.message || error}`));
 }
 
+/** Ghost text starts only when a key exists and the setting is on; it is off by default. */
+async function applyInlineCompletion() {
+  if (!native) return;
+  const want = settings["ai.inline.enabled"] === true;
+  if (!want) {
+    await inlineGhost?.stop();
+    inlineGhost = null;
+    inlineKeyPresent = false;
+    return;
+  }
+  if (!inlineGhost) {
+    const { createGhostText } = await import("./ai/completion.js");
+    inlineGhost = createGhostText({
+      monaco: editorAPI.monaco,
+      invoke,
+      settings: () => settings,
+      // The key is read per request, so removing it stops suggestions at once.
+      hasKey: () => inlineKeyPresent === true,
+      notify,
+      onState: ({ state, message }) => {
+        if (state === "error" && message && !/no key/i.test(message)) notify(`Inline completion: ${message}`);
+      },
+    });
+    inlineGhost.register();
+  }
+  inlineKeyPresent = await invoke("ai_status", { name: "openrouter" }).then((s) => !!s?.present, () => false);
+  await inlineGhost.update(true);
+  if (!inlineKeyPresent) notify("Inline completion needs a saved OpenRouter key");
+}
+let inlineGhost = null,
+  inlineKeyPresent = false;
+
 function hideSettings() {
   if (!settingsOpen) return;
   settingsOpen = false;
@@ -995,15 +1027,17 @@ function addAiSettings(add) {
     [
       "Inline Completion",
       "Suggest the next line as grey text after you stop typing. Tab accepts, Escape dismisses.",
-      toggle("Inline completion", settings["ai.inline.enabled"], (v) => {
+      toggle("Inline completion", settings["ai.inline.enabled"], async (v) => {
         settings["ai.inline.enabled"] = v;
         settingsSave();
+        await applyInlineCompletion();
       }),
     ],
   ]);
   panel.start().then((status) => {
     keyEditor.append(status);
     renderModelPicks();
+    applyInlineCompletion().catch(() => {});
   });
 }
 function showSettings() {

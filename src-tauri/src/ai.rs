@@ -114,6 +114,71 @@ pub async fn ai_models(name: String) -> Result<Vec<Value>, String> {
   .map_err(|e| e.to_string())?
 }
 
+/// The inline completion request, as the editor sends it.
+#[derive(serde::Deserialize)]
+pub struct InlineRequest {
+  language: String,
+  prefix: String,
+  path: String,
+  #[serde(default)]
+  model: String,
+  #[serde(default)]
+  max_lines: usize,
+}
+
+const DEFAULT_INLINE_MODEL: &str = "mistralai/codestral-2508";
+const MAX_PREFIX: usize = 2000;
+
+/// One inline completion. Cheap by design: 80 output tokens, a capped prefix,
+/// and a per-request deadline so a slow model cannot pile up behind the editor.
+#[tauri::command]
+pub async fn ai_inline_complete(name: String, request: InlineRequest) -> Result<Value, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let key = key(&name)?;
+    let model = if request.model.trim().is_empty() {
+      DEFAULT_INLINE_MODEL
+    } else {
+      request.model.trim()
+    };
+    let prefix: String = request.prefix.chars().rev().take(MAX_PREFIX).collect::<String>().chars().rev().collect();
+    let lines = request.max_lines.clamp(1, 5);
+    let prompt = format!(
+      "Continue the following {} code from the cursor. Reply with only the code that comes next: at most {} lines, no explanation, no fences.\n\nFile: {}\n{}",
+      request.language, lines, request.path, prefix
+    );
+    let body = json!({
+      "model": model,
+      "max_tokens": 80,
+      "temperature": 0.2,
+      "messages": [
+        { "role": "system", "content": "You complete code exactly at the cursor and return nothing else." },
+        { "role": "user", "content": prompt }
+      ],
+      "stop": ["\n\n\n"]
+    });
+    let response = agent()
+      .post(&format!("{API}/chat/completions"))
+      .header("Authorization", &format!("Bearer {key}"))
+      .header("HTTP-Referer", SITE)
+      .header("X-Title", "VEKT")
+      .send_json(&body)
+      .map_err(|e| format!("OpenRouter is unreachable: {e}"))?;
+    let (status, text) = body_text(response)?;
+    if !(200..300).contains(&status) {
+      return Ok(json!({ "text": "", "error": failure(status, &text) }));
+    }
+    let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let answer = parsed
+      .pointer("/choices/0/message/content")
+      .and_then(Value::as_str)
+      .unwrap_or("")
+      .to_string();
+    Ok(json!({ "text": answer, "model": model }))
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
 /// The models the coding agent knows how to drive, without the key: the picker
 /// for Codemonkey must offer only what the agent can actually use.
 #[tauri::command]
