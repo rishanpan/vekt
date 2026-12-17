@@ -1107,7 +1107,7 @@ function showSettings() {
       el("span", "setting-value", "Manual"),
     ],
   ]);
-  const about = el("p", "settings-about", "VEKT 0.1.4");
+  const about = el("p", "settings-about", "VEKT 0.2.0");
   groups.append(about);
   page.append(head, wrap);
   const empty = el("p", "settings-empty", "No settings match your search.");
