@@ -247,14 +247,14 @@ function badge() {
   return node;
 }
 
-function applyBadge(node, contributions, error) {
+function applyBadge(node, contributions, error, id) {
   if (error) {
     node.className = "ext-meta";
     node.textContent = "Could not read manifest";
     node.title = errorText(error);
     return;
   }
-  const info = supportInfo(contributions);
+  const info = supportInfo(contributions, id);
   node.className = "ext-badge";
   node.textContent = info.label;
   node.title = info.reason;
@@ -342,9 +342,9 @@ export function renderExtensionsPage(host, options) {
 
   function populateBadge(node, item, s) {
     contributionsFor(item, s).then((c) => {
-      if (active(s)) applyBadge(node, c);
+      if (active(s)) applyBadge(node, c, null, item.id);
     }).catch((error) => {
-      if (active(s)) applyBadge(node, null, error);
+      if (active(s)) applyBadge(node, null, error, item.id);
     });
   }
 
@@ -607,10 +607,10 @@ export function renderExtensionsPage(host, options) {
       // Local extensions need not have an Open VSX entry.
     });
     const manifestJob = contributionsFor(current, s).then((c) => {
-      if (active(s)) applyBadge(support, c);
+      if (active(s)) applyBadge(support, c, null, current.id);
       return { ok: true, contributions: c };
     }).catch((error) => {
-      if (active(s)) applyBadge(support, null, error);
+      if (active(s)) applyBadge(support, null, error, current.id);
       return { ok: false, error };
     });
 

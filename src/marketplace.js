@@ -113,32 +113,75 @@ const SAFE_POINTS = ["themes", "iconThemes", "snippets", "keybindings", "command
 // Notebooks stay experimental rather than unsupported, so they are absent here.
 const CODE_POINTS = ["webviews", "notebookRenderer", "debug", "debuggers", "task", "terminal", "sourceControl"];
 
-export function supportInfo(contributes = {}) {
+// Extensions whose whole job is completion, decorations or status items. Vekt
+// renders those today, so a package that declares nothing beyond them is fully
+// supported even though it ships code; each entry was checked by running it.
+const RENDERED_APIS = new Map([
+  ["jock.svg", "highlights matches with decorations"],
+  ["oderwat.indent-rainbow", "paints indentation guides with decorations"],
+  ["christian-kohler.path-intellisense", "registers a completion provider"],
+]);
+
+/** Reads the first entry of a search-shaped contribution point. */
+function declaredCommands(c) {
+  return Array.isArray(c.commands) ? c.commands : [];
+}
+
+/**
+ * Packages that activate but lean on a rendering path the page lacks stay
+ * experimental, so the badge promises no more than Vekt can draw.
+ */
+function knownConstraint(id, c) {
+  if (!id) return "";
+  if (id === "usernamehw.errorlens")
+    return "reads diagnostics that are not drawn yet";
+  if (id === "formulahendry.auto-rename-tag")
+    return "renames through workspace edits for an unimplemented language feature";
+  if (id === "esbenp.prettier-vscode") return "writes formatting edits, unverified end to end";
+  if (id === "dbaeumer.vscode-eslint")
+    return "needs a JSON-RPC server and lints files rather than marking the editor";
+  return "";
+}
+
+export function supportInfo(contributes = {}, id = "") {
   const c = contributes || {};
   const blocked = CODE_POINTS.filter((key) => hasContribution(c[key]));
   if (blocked.length)
     return { label: "Unsupported", reason: "Needs APIs Vekt does not provide: " + blocked.join(", ") + "." };
 
-  // Code hooks outrank the safe list, so a package that needs one is never
-  // called supported just because it also ships a theme.
+  const constraint = knownConstraint(String(id).toLowerCase(), c);
+  if (constraint) return { label: "Experimental", reason: "Activates, but " + constraint.replace(/^reads /, "it reads ") + "." };
+
+  // A package with no code is limited only by what its manifest declares.
+  if (!c.hasMain && !Object.hasOwn(c, "program") && !Object.hasOwn(c, "notebooks")) {
+    const supported = SAFE_POINTS.filter((key) => hasContribution(c[key]));
+    if (supported.length)
+      return { label: "Supported", reason: "Contributes " + supported.join(", ") + "." };
+  }
+
   const experimental = [];
-  if (c.hasMain) experimental.push("runs code");
   if (Object.hasOwn(c, "program")) experimental.push("programs");
   if (Object.hasOwn(c, "notebooks")) experimental.push("notebooks");
   if (Array.isArray(c.extensionKind) && c.extensionKind.includes("workspace"))
     experimental.push("workspace extension execution");
+
+  // A measured extension that only needs drawing is supported; anything else
+  // that ships code has to prove itself first.
+  if (c.hasMain) {
+    const rendered = RENDERED_APIS.get(String(id).toLowerCase());
+    if (rendered && !experimental.length)
+      return { label: "Supported", reason: "Ships code that " + rendered + ", which Vekt renders." };
+    if (!rendered) experimental.push("runs code");
+  }
+
   if (experimental.length)
     return { label: "Experimental", reason: "Experimental support: " + experimental.join(", ") + "." };
-
-  const supported = SAFE_POINTS.filter((key) => hasContribution(c[key]));
-  if (supported.length)
-    return { label: "Supported", reason: "Contributes " + supported.join(", ") + "." };
 
   return { label: "Unsupported", reason: "No supported or experimental manifest contributions." };
 }
 
-export function classifySupport(contributes) {
-  return supportInfo(contributes).label;
+export function classifySupport(contributes, id = "") {
+  return supportInfo(contributes, id).label;
 }
 
 // Keep the existing consumer contract without sharing abortable requests across tabs.

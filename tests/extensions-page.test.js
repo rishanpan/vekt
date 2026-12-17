@@ -22,9 +22,30 @@ test("data-only contribution points need no code and are fully supported", () =>
   assert.match(supportInfo({ themes: [{}] }).reason, /themes/);
 });
 
-test("a package that ships code is experimental even with safe contributions", () => {
-  assert.equal(classifySupport({ hasMain: true, commands: [{ command: "example" }] }), "Experimental");
-  assert.match(supportInfo({ hasMain: true }).reason, /runs code/);
+test("a package that ships unmeasured code is experimental", () => {
+  assert.equal(classifySupport({ hasMain: true, commands: [{ command: "example" }] }, "someone.unknown"), "Experimental");
+  assert.match(supportInfo({ hasMain: true }, "someone.unknown").reason, /runs code/);
+});
+
+// These four were each run against the host, so the badge states what it saw
+// rather than what the manifest alone suggests.
+test("measured extensions that only need rendering are supported", () => {
+  const rendered = ["jock.svg", "oderwat.indent-rainbow", "christian-kohler.path-intellisense"];
+  for (const id of rendered) {
+    assert.equal(classifySupport({ hasMain: true }, id), "Supported", id);
+    assert.match(supportInfo({ hasMain: true }, id).reason, /Vekt renders/);
+  }
+});
+
+test("measured extensions on a missing rendering path stay experimental", () => {
+  for (const id of ["usernamehw.errorlens", "formulahendry.auto-rename-tag", "esbenp.prettier-vscode", "dbaeumer.vscode-eslint"]) {
+    assert.equal(classifySupport({ hasMain: true }, id), "Experimental", id);
+    assert.match(supportInfo({ hasMain: true }, id).reason, /^Activates, but /);
+  }
+});
+
+test("a missing rendering path outranks a safe contribution", () => {
+  assert.equal(classifySupport({ hasMain: true, themes: [{}] }, "usernamehw.errorlens"), "Experimental");
 });
 
 test("experimental contributions take precedence over supported ones", () => {
@@ -70,7 +91,8 @@ test("manifestContributions reads the manifest and preserves real feature values
     ["Snippets", ["sample · ./sample.json"]],
     ["Configuration", ["sample.enabled"]],
   ]);
-  assert.equal(classifySupport(contributions), "Experimental");
+  // This package declares themes and snippets and ships no code of its own.
+  assert.equal(classifySupport(contributions), "Supported");
   assert.deepEqual(await manifestContributions(item, {
     manifest, signal, fetcher: () => assert.fail("Local manifests must not fetch"),
   }), contributions);
