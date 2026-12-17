@@ -3,6 +3,12 @@
 // batched in an animation frame, because a turn can produce hundreds of deltas
 // and the DOM does not need each one separately.
 import { renderMarkdown } from "./markdown-lite.js";
+import markSource from "./codemonkey.svg?raw";
+
+/** The colour mark for the header and the empty state; the bar uses the glyph. */
+function markSvg(className = "agent-mark-svg") {
+  return String(markSource).replace("<svg ", `<svg class="${className}" aria-hidden="true" `);
+}
 
 export function createAgentPanel({ el, icon, monaco, onCommand, models = [], model = "" }) {
   let client = null;
@@ -19,6 +25,8 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   root.setAttribute("aria-label", "Codemonkey");
 
   const head = el("div", "agent-head");
+  const mark = el("span", "agent-mark");
+  mark.innerHTML = markSvg();
   const title = el("span", "agent-title", "Codemonkey");
   const modelSelect = el("select", "agent-model");
   modelSelect.setAttribute("aria-label", "Model");
@@ -33,10 +41,15 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   closeButton.innerHTML = icon("x");
   closeButton.setAttribute("aria-label", "Close Codemonkey");
   spill.append(undoButton, newButton, closeButton);
-  head.append(title, modelSelect, spill);
+  head.append(mark, title, modelSelect, spill);
 
   transcript = el("div", "agent-transcript");
   transcript.setAttribute("role", "log");
+
+  // An empty panel introduces itself rather than looking broken.
+  const empty = el("div", "agent-empty");
+  empty.innerHTML = `${markSvg("agent-empty-mark")}<p>Ask for a change, a fix or an explanation.</p>
+    <small>Codemonkey reads this folder, shows every edit as a diff, and runs commands only when you allow them.</small>`;
 
   const composer = el("div", "agent-composer");
   input = el("textarea", "agent-input");
@@ -59,7 +72,12 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
 
   function setModels(list, current) {
     modelSelect.replaceChildren();
-    for (const entry of list) {
+    // The catalogue is a suggestion list; an id it has not heard of still works,
+    // so the current model gets a row of its own rather than being dropped.
+    const entries = list.some((entry) => entry.id === current) || !current
+      ? list
+      : [{ id: current, name: current }, ...list];
+    for (const entry of entries) {
       const option = el("option", "", entry.name || entry.id);
       option.value = entry.id;
       option.title = entry.context ? `${entry.id} · ${entry.context} token window` : entry.id;
@@ -74,6 +92,7 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     frame = 0;
     const messages = client?.messages || [];
     transcript.replaceChildren();
+    if (!messages.length) transcript.append(empty);
     for (const message of messages) {
       if (message.role === "tool") {
         transcript.append(toolCard(message));

@@ -962,6 +962,37 @@ input::placeholder {
   font-weight: 600;
   letter-spacing: 0.02em;
 }
+.agent-mark {
+  display: flex;
+  align-items: center;
+}
+.agent-mark-svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+.agent-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--muted);
+}
+.agent-empty-mark {
+  width: 56px;
+  height: 56px;
+  opacity: 0.9;
+}
+.agent-empty p {
+  margin: 0;
+  color: var(--bright);
+}
+.agent-empty small {
+  max-width: 34ch;
+  line-height: 1.5;
+}
 .agent-model {
   margin-left: auto;
   max-width: 190px;
