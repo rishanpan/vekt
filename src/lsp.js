@@ -8,6 +8,36 @@ const rangeOf = (r) => ({
 });
 const positionOf = (p) => ({ line: p.lineNumber - 1, character: p.column - 1 });
 export function createPythonClient({ monaco: m, invoke, listen, status, interpreter = () => "" }) {
+  let serverReady = false;
+  // Fallback when Pyright is not running: suggest words from the open Python files.
+  m.languages.registerCompletionItemProvider("python", {
+    triggerCharacters: ["."],
+    provideCompletionItems(model, pos) {
+      if (serverReady) return { suggestions: [] };
+      const word = model.getWordUntilPosition(pos);
+      const range = {
+        startLineNumber: pos.lineNumber,
+        endLineNumber: pos.lineNumber,
+        startColumn: word.startColumn,
+        endColumn: word.endColumn,
+      };
+      const words = new Set();
+      for (const other of m.editor.getModels()) {
+        if (other.getLanguageId() !== "python") continue;
+        for (const w of other.getValue().match(/[A-Za-z_]\w{1,}/g) || []) words.add(w);
+      }
+      words.delete(word.word);
+      return {
+        suggestions: [...words].slice(0, 500).map((w) => ({
+          label: w,
+          kind: m.languages.CompletionItemKind.Text,
+          insertText: w,
+          range,
+          detail: "word",
+        })),
+      };
+    },
+  });
   let connection = null,
     starting = null,
     epoch = 0,
@@ -118,7 +148,8 @@ export function createPythonClient({ monaco: m, invoke, listen, status, interpre
         subscriptions.push(sub);
         const ex = await listen("vekt-lsp-exit", (e) => {
           if (e.payload === c.id && connection === c) {
-            status("Pyright: stopped");
+            serverReady = false;
+            status("Python language server not running (stopped). Word suggestions only.");
             stop().catch(() => {});
           }
         });
@@ -137,7 +168,8 @@ export function createPythonClient({ monaco: m, invoke, listen, status, interpre
           rootUri: root,
           workspaceFolders: [{ uri: root, name: "Workspace" }],
           capabilities: {
-            workspace: { configuration: true, workspaceFolders: true },
+            // Do not advertise workspaceFolders: Pyright then stalls and never answers requests.
+            workspace: { configuration: true },
             textDocument: {
               completion: {
                 completionItem: { snippetSupport: true, documentationFormat: ["plaintext"] },
@@ -152,6 +184,7 @@ export function createPythonClient({ monaco: m, invoke, listen, status, interpre
         if (ticket !== epoch) throw Error("Pyright start cancelled");
         await notify(c, "initialized", {});
         c.ready = true;
+        serverReady = true;
         status("Pyright: ready");
         return c;
       } catch (e) {

@@ -23,6 +23,34 @@ impl Drop for Server {
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+/// Locate Node.js: PATH first, then the usual Windows install folders, because a
+/// desktop app started from the Start menu can inherit a PATH without Node.
+fn find_node() -> PathBuf {
+    let exe = if cfg!(windows) { "node.exe" } else { "node" };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(exe);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(var) {
+                let base = PathBuf::from(base);
+                for sub in ["nodejs", "Programs\\nodejs"] {
+                    let candidate = base.join(sub).join("node.exe");
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+    }
+    PathBuf::from(exe)
+}
 #[tauri::command]
 pub fn lsp_start(app: AppHandle, state: State<LspState>, generation: u64) -> Result<(), String> {
     let root = super::opened_root(&app, "workspace")?;
@@ -39,11 +67,11 @@ pub fn lsp_start(app: AppHandle, state: State<LspState>, generation: u64) -> Res
             .map_err(err)?
             .join("resources/pyright/langserver.index.js");
         if !packaged.is_file() {
-            return Err("Pyright package missing. Reinstall VEKT dependencies and rebuild.".into());
+            return Err("bundled Pyright is missing; reinstall Vekt".into());
         }
         packaged
     };
-    let mut command = Command::new("node");
+    let mut command = Command::new(find_node());
     command
         .arg(script)
         .arg("--stdio")
@@ -57,7 +85,7 @@ pub fn lsp_start(app: AppHandle, state: State<LspState>, generation: u64) -> Res
         command.creation_flags(0x08000000);
     }
     let mut child = command.spawn().map_err(|e| {
-        format!("Cannot launch Pyright: {e}. Install Node.js and ensure it is on PATH.")
+        format!("Node.js not found ({e}). Install Node.js and make sure it is on PATH.")
     })?;
     let stdin = child.stdin.take().ok_or("Missing language server stdin")?;
     let stdout = child

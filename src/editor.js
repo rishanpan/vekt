@@ -1,4 +1,4 @@
-// Monaco worker setup, ported from my older GWEN editor.
+// Monaco worker setup.
 import * as monaco from "monaco-editor";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker.js?worker";
 import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker.js?worker";
@@ -133,7 +133,9 @@ export function create(host, settings) {
     stickyScroll: { enabled: true },
     renderLineHighlight: "all",
     smoothScrolling: false,
-    quickSuggestions: true,
+    quickSuggestions: { other: true, comments: false, strings: true },
+    wordBasedSuggestions: "allDocuments",
+    suggestOnTriggerCharacters: true,
     parameterHints: { enabled: true },
     tabCompletion: "on",
     padding: { top: 8 },
