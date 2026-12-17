@@ -372,6 +372,14 @@ function createHost({ write, version = "0.2.0" }) {
         }
       } else if (isRequest(message)) {
         handleRequest(message);
+      } else if (message.method === "diagnostics/feed") {
+        // The page owns the editor's problems; an extension only reads them.
+        shim.diagnostics.update(
+          (message.params?.entries || []).map((entry) => [
+            shim.api.Uri.parse(entry.uri),
+            entry.diagnostics || [],
+          ]),
+        );
       } else if (message.method === "page/event") {
         // Reserved for future events such as document changes.
       }

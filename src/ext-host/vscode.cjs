@@ -393,6 +393,24 @@ function createShim(send, version, hooks = {}) {
     return values;
   }
 
+  const numeric = (key) => /^\d+$/.test(String(key));
+
+  /** `errorLens.fontSize` becomes `{ errorLens: { fontSize } }`, as VS Code returns it. */
+  function nested(flat) {
+    const tree = {};
+    for (const [name, value] of Object.entries(flat)) {
+      const parts = name.split(".");
+      let node = tree;
+      for (const part of parts.slice(0, -1)) {
+        if (typeof node[part] !== "object" || node[part] === null) node[part] = {};
+        node = node[part];
+      }
+      const last = parts[parts.length - 1];
+      if (node[last] === undefined) node[last] = value;
+    }
+    return tree;
+  }
+
   function defaultValue(section) {
     const all = declaredDefaults();
     const values = {};
@@ -413,6 +431,10 @@ function createShim(send, version, hooks = {}) {
     get rootPath() {
       return folders.length ? folders[0].uri.fsPath : undefined;
     },
+    // The page owns the open documents, so this is the list it last sent.
+    get textDocuments() {
+      return openDocuments;
+    },
     getConfiguration(section) {
       const values = section
         ? Object.values(config)
@@ -424,13 +446,25 @@ function createShim(send, version, hooks = {}) {
       // and extensions treat a missing one as a bug: a pattern with no default
       // reads as a string, so undefined breaks .trim() inside the extension.
       const declared = defaultValue(section);
+      // Without a section the keys are full names (errorLens.fontSize), so the
+      // tree is built from both the declared defaults and the page's values.
+      const flat = section
+        ? Object.keys(declared.values).length
+          ? declared.values
+          : values
+        : { ...declared.all, ...Object.assign({}, ...Object.values(config)) };
       return {
         get: (key, fallback) => {
-          if (key === undefined) return { ...declared.values, ...values };
+          // With no section, VS Code returns the whole tree, so a caller asking
+          // for get("errorLens") gets an object of that namespace, not a scalar.
+          if (key === undefined) return nested(flat);
           const own = values[key];
           if (own !== undefined) return own;
           const dotted = section ? `${section}.${key}` : key;
-          if (declared.values[key] !== undefined) return declared.values[key];
+          if (flat[dotted] !== undefined) return flat[dotted];
+          if (flat[key] !== undefined) return flat[key];
+          // A namespace key ("errorLens") answers with its whole subtree.
+          if (!numeric(dotted) && dotted in nested(flat)) return nested(flat)[dotted];
           const all = Object.assign({}, ...Object.values(config));
           const found = all[dotted] ?? all[key];
           if (found !== undefined) return found;
@@ -543,6 +577,23 @@ function createShim(send, version, hooks = {}) {
     return disposable(() => hooks.onProviderRemoved?.(id));
   };
 
+  let openDocuments = [];
+
+  const languageDiagnostics = new EventEmitter();
+  const diagnostics = {
+    event: languageDiagnostics.event,
+    all: () => [],
+    /** Called by the host when the page reports which documents are open. */
+    setDocuments(list) {
+      openDocuments = list || [];
+    },
+    /** Called by the host when the page reports the editor's problems. */
+    update(list) {
+      diagnostics.all = () => list || [];
+      languageDiagnostics.fire({ uris: (list || []).map(([uri]) => uri) });
+    },
+  };
+
   const languages = {
     createDiagnosticCollection(name) {
       const store = new Map();
@@ -588,6 +639,18 @@ function createShim(send, version, hooks = {}) {
     registerHoverProvider: provider("hover"),
     registerDocumentFormattingEditProvider: provider("formatting"),
     registerDocumentSymbolProvider: provider("symbols"),
+    // Error Lens reads the editor's problems rather than producing them, so the
+    // page pushes its list in and an extension can read and subscribe to it.
+    getDiagnostics(uri) {
+      const all = diagnostics.all();
+      if (uri === undefined) return all;
+      const key = typeof uri === "string" ? uri : uri.toString();
+      return (all.find(([at]) => at.toString() === key) || [, []])[1];
+    },
+    onDidChangeDiagnostics: diagnostics.event,
+    match() {
+      return 0;
+    },
   };
 
   // ------------------------------------------------------------- constants
@@ -671,6 +734,27 @@ function createShim(send, version, hooks = {}) {
     }
     get items() {
       return this._items;
+    }
+  }
+  class CancellationError extends Error {
+    constructor() {
+      super("Canceled");
+      this.name = "Canceled";
+    }
+  }
+  class LogLevel {
+    static fromValue(value) {
+      return value;
+    }
+  }
+  class InlayHint {
+    constructor(position, label, kind) {
+      Object.assign(this, { position, label, kind });
+    }
+  }
+  class SymbolInformation {
+    constructor(name, kind, containerName, location) {
+      Object.assign(this, { name, kind, containerName, location });
     }
   }
   class DocumentLink {
@@ -789,6 +873,27 @@ function createShim(send, version, hooks = {}) {
     CompletionItem,
     CodeAction,
     CodeActionKind,
+    SymbolInformation,
+    CancellationError,
+    CancellationTokenSource: class CancellationTokenSource {
+      constructor() {
+        const emitter = new EventEmitter();
+        this.token = {
+          isCancellationRequested: false,
+          onCancellationRequested: emitter.event,
+        };
+        this._emitter = emitter;
+      }
+      cancel() {
+        this.token.isCancellationRequested = true;
+        this._emitter.fire();
+      }
+      dispose() {
+        this._emitter.dispose();
+      }
+    },
+    InlayHint,
+    InlayHintKind: { Type: 1, Parameter: 2 },
     CodeLens,
     CodeLensList,
     DocumentLink,
@@ -867,7 +972,7 @@ function createShim(send, version, hooks = {}) {
 
   api.commands.raw = (command) => commands.get(command);
 
-  return { api, documentFrom, disposable };
+  return { api, documentFrom, disposable, diagnostics };
 }
 
 module.exports = { createShim };

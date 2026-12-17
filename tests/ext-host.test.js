@@ -97,3 +97,68 @@ test("activation reports the version a language client gates on, not Vekt's own"
   const [major, minor] = host.shim.api.version.split(".").map(Number);
   assert.ok(major >= 1 && minor >= 52, `expected a VS Code API version, got ${host.shim.api.version}`);
 });
+
+test("a section-less getConfiguration returns the namespace tree, as Error Lens reads it", async () => {
+  const folder = stubExtension();
+  // Error Lens asks getConfiguration().get("errorLens") and reads .enabled off it.
+  fs.writeFileSync(
+    path.join(folder, "package.json"),
+    JSON.stringify({
+      name: "stub",
+      publisher: "vekt",
+      version: "1.0.0",
+      main: "./src/extension",
+      activationEvents: ["*"],
+      contributes: {
+        configuration: {
+          properties: {
+            "lens.enabled": { type: "boolean", default: true },
+            "lens.fontSize": { type: "string", default: "1em" },
+          },
+        },
+      },
+    }),
+  );
+  const host = createHost({ write: () => {}, version: "0.2.0" });
+  const manifest = JSON.parse(fs.readFileSync(path.join(folder, "package.json"), "utf8"));
+  await host.handleRequest({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "extension/load",
+    params: { id: "vekt.stub", folder, manifest },
+  });
+  const whole = host.shim.api.workspace.getConfiguration().get("lens");
+  assert.equal(whole.enabled, true);
+  assert.equal(whole.fontSize, "1em");
+  assert.equal(host.shim.api.workspace.getConfiguration("lens").get("enabled"), true);
+});
+
+test("diagnostics the page feeds in can be read back and are announced", async () => {
+  const host = createHost({ write: () => {}, version: "0.2.0" });
+  const seen = [];
+  host.shim.api.languages.onDidChangeDiagnostics((event) => seen.push(event.uris.length));
+  const uri = host.shim.api.Uri.file("/tmp/a.py");
+  host.receive(
+    Buffer.from(
+      (() => {
+        const body = JSON.stringify({
+          jsonrpc: "2.0",
+          method: "diagnostics/feed",
+          params: {
+            entries: [
+              {
+                uri: uri.toString(),
+                diagnostics: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, message: "boom", severity: 0 }],
+              },
+            ],
+          },
+        });
+        return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+      })(),
+    ),
+  );
+  const found = host.shim.api.languages.getDiagnostics(uri);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].message, "boom");
+  assert.deepEqual(seen, [1]);
+});
