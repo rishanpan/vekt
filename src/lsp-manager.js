@@ -515,7 +515,7 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
         await invoke("lsp_start", {
           lang: languageId,
           generation,
-          program: parts[0] || server.script?.() || server.bin,
+          program: parts[0] || server.program || server.bin,
           // An override stands in for the whole command line, so the bundled
           // arguments only apply when the default program is used.
           args: override ? parts.slice(1) : server.args || [],

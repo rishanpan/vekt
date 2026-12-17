@@ -78,9 +78,20 @@ fn entry_script(app: &AppHandle) -> Result<PathBuf, String> {
 /// Where the sidecar resolves the agent core from.
 fn app_root(app: &AppHandle) -> PathBuf {
     let packaged = app.path().resource_dir();
-    match packaged {
-        Ok(dir) if dir.join("resources/node_modules").is_dir() => dir.join("resources"),
-        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."),
+    // The dependency tree moved to resources/agent when the sidecar started
+    // shipping its own node_modules, so both layouts are checked before giving up.
+    let mut resources = None;
+    if let Ok(dir) = packaged {
+        for candidate in [dir.join("resources/agent"), dir.join("resources")] {
+            if candidate.join("node_modules").is_dir() {
+                resources = Some(candidate);
+                break;
+            }
+        }
+    }
+    match resources {
+        Some(found) => found,
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."),
     }
 }
 

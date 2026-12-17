@@ -956,8 +956,24 @@ function hideSettings() {
   $("#settings-page").hidden = true;
   activity();
 }
+/** Settings rows share one small vocabulary of controls. */
+function settingsControls(fail) {
+  return {
+    select: (name, values, value, fn) => field("", values, value, fn),
+    toggle: (name, value, fn) => {
+      const label = el("label", "setting-check");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = value;
+      input.setAttribute("aria-label", name);
+      input.onchange = () => Promise.resolve(fn(input.checked)).catch(fail);
+      label.append(input, document.createTextNode("Enabled"));
+      return label;
+    },
+  };
+}
 /** Settings rows for every language server: on/off and an optional own path. */
-function languageServerRows() {
+function languageServerRows(toggle) {
   const rows = [];
   for (const id of serverIds) {
     const label = serverLabel(id);
@@ -1040,22 +1056,6 @@ function addAiSettings(add) {
     renderModelPicks();
     applyInlineCompletion().catch(() => {});
   });
-}
-/** Settings rows share one small vocabulary of controls. */
-function settingsControls(fail) {
-  return {
-    select: (name, values, value, fn) => field("", values, value, fn),
-    toggle: (name, value, fn) => {
-      const label = el("label", "setting-check");
-      const input = el("input");
-      input.type = "checkbox";
-      input.checked = value;
-      input.setAttribute("aria-label", name);
-      input.onchange = () => Promise.resolve(fn(input.checked)).catch(fail);
-      label.append(input, document.createTextNode("Enabled"));
-      return label;
-    },
-  };
 }
 function showSettings() {
   settingsOpen = true;
@@ -1242,7 +1242,7 @@ function showSettings() {
         settingsSave();
       }),
     ],
-    ...languageServerRows(),
+    ...languageServerRows(toggle),
   ]);
   add("Terminal", [
     [
