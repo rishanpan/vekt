@@ -3,6 +3,7 @@ import { themes, applyChrome, themeId } from "./themes.js";
 import { demoFiles, demoInvoke } from "./demo.js";
 import { loadSession, storeSession, dropPlan } from "./session.js";
 import { searchRegistry, downloadContribution, registryUrl } from "./marketplace.js";
+import { canManageInstalled, dedupeInstalled, nativeInstallInvoker, readInstalled, renderExtensionsPage, shouldFallBackToThemeContribution } from "./extensions-page.js";
 import { editorMenuGroups, actionEnabled, runCommand } from "./editor-actions.js";
 import {
   loadContributions,
@@ -2384,7 +2385,7 @@ async function restartLanguage(keep = "") {
 /** One host per workspace; started on first need, stopped when the folder changes. */
 async function loadInstalled() {
   if (!native) return [];
-  return invoke("extensions_list").catch(() => []);
+  return readInstalled(invoke, contributions);
 }
 async function ensureExtensionBridge() {
   if (!native) return null;
@@ -2402,8 +2403,9 @@ async function ensureExtensionBridge() {
       monaco: editorAPI.monaco,
       ui: extensionUi(),
     });
+    // A failed read must not stop the bridge; it simply activates nothing.
     const installed = await loadInstalled();
-    for (const info of installed) {
+    for (const info of installed.ok ? installed.list : []) {
       if (!info.enabled) continue;
       const entry = await invoke("extensions_entry", { id: info.id }).catch(() => null);
       if (!entry) continue;
@@ -2452,181 +2454,44 @@ async function runExtensionCommand(id) {
 }
 function renderMarketplace(host, tools) {
   marketAbort?.abort();
+  marketAbort = new AbortController();
   tools.append(ib("download", "Import VSIX / theme", () => $("#import-file").click()));
-  const header = el("div", "market-header"),
-    search = el("input");
-  search.placeholder = "Search themes, or all of Open VSX";
-  search.setAttribute("aria-label", "Search extensions");
-  search.value = marketQuery;
-  const note = el(
-    "p",
-    "market-note",
-    "Color themes and icon themes from Open VSX, most popular first. Search to look through everything. Vekt never runs extension code.",
-  );
-  const results = el("div", "market-results");
-  header.append(search, note);
-  const builtin = el("div", "market-installed");
-  const installedBox = el("div", "market-installed");
-  installedBox.append(el("strong", "", "INSTALLED"));
-  loadInstalled().then((list) => {
-    if (!list.length) installedBox.append(el("p", "market-note", "No extensions installed. Import a .vsix file to add one."));
-    for (const info of list) {
-      const row = el("div", "market-installed-row");
-      row.append(
-        el("span", "", `${info.displayName} ${info.version}`),
-        el("small", "", info.publisher),
-        button(
-          info.enabled ? "Disable" : "Enable",
-          async () => {
-            await invoke("extensions_set_enabled", { id: info.id, enabled: !info.enabled });
-            if (extensionBridge) {
-              if (info.enabled) await extensionBridge.unload(info.id);
-              else {
-                const entry = await invoke("extensions_entry", { id: info.id });
-                await extensionBridge.load(info, entry.folder, entry.manifest, extensionState(info.id));
-              }
-            }
-            renderSide().catch(fail);
-          },
-          "",
-          "market-load",
-        ),
-        ib("trash", "Uninstall " + info.displayName, async () => {
-          if (!(await askConfirm(`Uninstall ${info.displayName}?`, "Its files are removed and it stops running.", "Uninstall", true))) return;
-          await invoke("extensions_uninstall", { id: info.id });
-          await extensionBridge?.unload(info.id);
-          renderSide().catch(fail);
-        }),
-      );
-      installedBox.append(row);
-    }
-  });
-  builtin.append(
-    el("strong", "", "BUILT IN"),
-    el("p", "", "Python · Pyright"),
-    el(
-      "p",
-      "market-note",
-      settings.pythonAnalysis ? "Enabled · local language server" : "Disabled",
+  renderExtensionsPage(host, {
+    signal: marketAbort.signal,
+    initialQuery: marketQuery,
+    onQuery: (query) => { marketQuery = query; },
+    loadInstalled: async () => {
+      const result = await loadInstalled();
+      if (!result.ok) return result;
+      return { ok: true, list: dedupeInstalled([...result.list, ...contributions]) };
+    },
+    getManifest: async (id) => (await invoke("extensions_entry", { id })).manifest,
+    install: async (file, item) => {
+      if (native && await installExtensionPackage(file)) return;
+      await importContribution(file, item.id);
+    },
+    confirmUninstall: (info) => askConfirm(
+      `Uninstall ${info.displayName || info.id}?`,
+      "Its files are removed and it stops running.",
+      "Uninstall",
+      true,
     ),
-    button("Configure Python", () => showSettings(), "settings"),
-    installedBox,
-  );
-  host.append(header, builtin, results);
-  let timer;
-  const load = async () => {
-    if (view !== "Extensions") return;
-    marketAbort?.abort();
-    const abort = new AbortController();
-    marketAbort = abort;
-    marketQuery = search.value;
-    clear(results);
-    results.append(el("p", "market-note", "Searching registry…"));
-    try {
-      const items = await searchRegistry(marketQuery, { signal: abort.signal });
-      if (abort.signal.aborted || view !== "Extensions") return;
-      clear(results);
-      if (!items.length) results.append(el("p", "market-note", "No matching extensions."));
-      for (const item of items) {
-        const row = el("article", "market-row"),
-          img = el("div", "market-icon");
-        img.innerHTML = icon("extensions");
-        if (item.icon) {
-          try {
-            let i = el("img");
-            i.src = registryUrl(item.icon);
-            i.alt = "";
-            i.onerror = () => i.remove();
-            img.append(i);
-          } catch {}
-        }
-        const info = el("div", "market-info");
-        info.append(
-          el("strong", "", item.title),
-          el("p", "", item.description),
-          el(
-            "small",
-            "",
-            item.namespace +
-              " · " +
-              (item.version || "") +
-              " · " +
-              Intl.NumberFormat("en", { notation: "compact" }).format(item.downloads) +
-              " downloads",
-          ),
-        );
-        const installed = contributions.some((e) => e.id === item.id);
-        const install = button(
-          installed ? "Installed" : "Install",
-          async () => {
-            install.disabled = true;
-            install.textContent = "Installing…";
-            try {
-              const file = await downloadContribution(item);
-              await importContribution(file, item.id);
-              install.textContent = "Installed";
-            } catch (e) {
-              fail(e);
-              install.textContent = "Retry";
-              install.disabled = false;
-            }
-          },
-          "",
-          "market-load",
-        );
-        install.title = "Install the colour themes or icon theme from this extension";
-        if (installed) install.disabled = true;
-        install.hidden = true;
-        const unsupported = el("span", "market-unsupported", "Not supported in Vekt (runs code)");
-        unsupported.hidden = true;
-        info.append(install, unsupported);
-        extensionKind(item, { signal: abort.signal })
-          .then((kind) => {
-            if (kind === "theme") install.hidden = false;
-            else if (!marketQuery.trim()) row.remove();
-            else unsupported.hidden = false;
-          })
-          .catch(() => {
-            // Unknown manifest: let the user try; install reports if nothing usable is inside.
-            install.hidden = false;
-          });
-        info.append(install);
-        row.append(img, info);
-        results.append(row);
+    uninstall: async (info) => {
+      await invoke("extensions_uninstall", { id: info.id });
+      await extensionBridge?.unload(info.id);
+    },
+    setEnabled: async (info, enabled) => {
+      if (!canManageInstalled(info)) return;
+      await invoke("extensions_set_enabled", { id: info.id, enabled });
+      if (!extensionBridge) return;
+      if (!enabled) await extensionBridge.unload(info.id);
+      else {
+        const entry = await invoke("extensions_entry", { id: info.id });
+        await extensionBridge.load(info, entry.folder, entry.manifest, extensionState(info.id));
       }
-    } catch (e) {
-      if (abort.signal.aborted) return;
-      clear(results);
-      results.append(
-        el("p", "market-note", "Registry unavailable: " + (e.message || e)),
-        button("Retry", load, "refresh"),
-      );
-    }
-  };
-  search.oninput = () => {
-    clearTimeout(timer);
-    timer = setTimeout(load, 300);
-  };
-  search.onkeydown = (e) => {
-    if (e.key === "Enter") {
-      clearTimeout(timer);
-      load();
-    }
-  };
-  if (contributions.length) {
-    const installed = el("div", "market-installed");
-    installed.append(el("strong", "", "INSTALLED"));
-    for (const entry of contributions) {
-      const row = el("div", "market-installed-row");
-      row.append(
-        el("span", "", entry.name),
-        ib("trash", "Remove " + entry.name, () => removeContribution(entry.id)),
-      );
-      installed.append(row);
-    }
-    host.insertBefore(installed, results);
-  }
-  load();
+    },
+    onError: fail,
+  });
 }
 /** What extensions may ask of the workbench; every call goes through here. */
 function extensionUi() {
@@ -3097,18 +2962,19 @@ $("#import-file").onchange = async (e) => {
   if (!file) return;
   try {
     if (native && /\.vsix$/i.test(file.name) && (await installExtensionPackage(file))) return;
+    await importContribution(file);
   } catch (error) {
     fail(error);
-    return;
   }
-  importContribution(file).catch(fail);
 };
 /** A VSIX with code becomes a registered extension; a theme-only one is data. */
 async function installExtensionPackage(file) {
   const path = file.path;
   if (!path) return false;
+  const invokeNativeInstall = nativeInstallInvoker(invoke, contributions, removeContribution);
   try {
-    const info = await invoke("extensions_install", { vsixPath: path });
+    const info = await invokeNativeInstall("extensions_install", { vsixPath: path });
+    if (info === null) return false;
     notify(`Installed ${info.displayName} ${info.version}`);
     const entry = await invoke("extensions_entry", { id: info.id });
     const bridge = await ensureExtensionBridge();
@@ -3118,8 +2984,8 @@ async function installExtensionPackage(file) {
     renderSide().catch(fail);
     return true;
   } catch (error) {
-    // A theme package has no extension code, so it falls through to the data path.
-    if (String(error?.message || error).includes("publisher")) return false;
+    // A theme package carries no code, so only a rejected manifest falls back to the theme path.
+    if (shouldFallBackToThemeContribution(error?.message || String(error))) return false;
     throw error;
   }
 }
