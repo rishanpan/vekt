@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "VEKT",
+  "productName": "Vekt",
   "version": "0.1.4",
   "identifier": "com.vekt.ide",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "VEKT",
+        "title": "Vekt",
         "width": 1440,
         "height": 900,
         "minWidth": 1000,
@@ -39,6 +39,14 @@
     ],
     "resources": [
       "resources/pyright/"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "windows/header.bmp",
+        "sidebarImage": "windows/sidebar.bmp"
+      }
+    }
   }
 }
