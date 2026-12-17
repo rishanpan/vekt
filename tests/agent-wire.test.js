@@ -42,3 +42,10 @@ test("drainLines does not split on the unicode separators inside a string", () =
   const parsed = decode(lines[0], "fromHost");
   assert.equal(parsed.message, "a\u2028b");
 });
+
+test("every message the sidecar emits survives the host decode", () => {
+  // These are the types src/agent writes; a missing one is dropped in silence.
+  const emitted = ["session_started", "model_set", "undo_done", "text_delta", "turn_end", "error"];
+  for (const type of emitted)
+    assert.equal(decode(JSON.stringify({ type }), "fromHost")?.type, type, `${type} must decode`);
+});

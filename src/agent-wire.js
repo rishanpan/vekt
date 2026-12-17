@@ -23,6 +23,9 @@ const fromFrontend = new Set([
 ]);
 
 const fromHost = new Set([
+  "session_started",
+  "model_set",
+  "undo_done",
   "text_delta",
   "thinking_delta",
   "tool_start",
