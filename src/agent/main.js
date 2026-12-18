@@ -20,7 +20,8 @@ function trace(text) {
 }
 
 function emit(payload) {
-  writeWire(encode(payload));
+  const line = encode(payload);
+  writeWire(key ? line.split(key).join("[redacted]") : line);
 }
 
 function emitError(error, turnId) {
@@ -107,7 +108,7 @@ async function main() {
     active = turn;
     trace("prompt dispatched");
     try {
-      await agent.prompt(command.text);
+      await agent.prompt(command.text, { mode: command.mode, effort: command.effort, supportedParameters: command.supportedParameters });
     } catch (error) {
       if (!turn.cancelled && !turn.error) emitError(error, turn.id);
     } finally {
@@ -117,8 +118,8 @@ async function main() {
   }
 
   const commands = {
-    approve: (c) => agent.approve(c.toolCallId, c.decision),
-    accept_hunks: (c) => agent.acceptHunks(c.toolCallId),
+    approve: (c) => agent.approve(c.toolCallId, c.decision, c.hunks),
+    accept_hunks: (c) => agent.acceptHunks(c.toolCallId, c.hunks),
     reject_hunks: (c) => agent.rejectHunks(c.toolCallId),
     undo: () => agent.undo(),
     set_model: (c) => agent.setModel(String(c.model || "")),

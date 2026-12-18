@@ -1,0 +1,143 @@
+import { randomUUID } from "node:crypto";
+import { validateToolCall, createAssistantMessageEventStream } from "@mariozechner/pi-ai";
+import { rejectedCapability, requestFor } from "./capabilities.js";
+
+const marker = /<\/?[|｜]DSML[|｜](?:>?\s*(?:function_calls|invoke|parameter)\b[^<>]*>|>)|<\|(?:tool_calls?|tool_call_begin|tool_call_end|tool_calls_begin|tool_calls_end)\|>/gi;
+const normalizeMarkers = (text) => text.replace(/<([/]?)[|｜]DSML[|｜]>?\s*(function_calls|invoke|parameter)/g, "<$1$2");
+const object = (value) => value && typeof value === "object" && !Array.isArray(value);
+const safeObject = (value) => !object(value) && !Array.isArray(value) || Object.entries(value).every(([key, item]) =>
+  !["__proto__", "prototype", "constructor"].includes(key) && safeObject(item));
+
+function jsonCall(text, explicit = false) {
+  try {
+    let value = JSON.parse(text);
+    if (!object(value)) return null;
+    if (value.type === "tool_call" || value.type === "function" && object(value.function)) {
+      explicit = true;
+      if (value.function) value = value.function;
+    }
+    if (!explicit) return null;
+    if (!Object.keys(value).every((key) => ["name", "arguments", "type"].includes(key))) return null;
+    const args = typeof value.arguments === "string" ? JSON.parse(value.arguments) : value.arguments;
+    return typeof value.name === "string" && object(args) && safeObject(args)
+      ? { name: value.name, arguments: args } : null;
+  } catch { return null; }
+}
+
+function dsmlCalls(text) {
+  const normalized = normalizeMarkers(text);
+  const wrapper = /^<function_calls>\s*([\s\S]*?)\s*<\/function_calls>$/.exec(normalized);
+  if (!wrapper) return null;
+  const calls = [];
+  let rest = wrapper[1].trim();
+  while (rest) {
+    const invoke = /^<invoke name="([\w.-]+)">\s*([\s\S]*?)\s*<\/invoke>\s*/.exec(rest);
+    if (!invoke) return null;
+    let params = invoke[2].trim();
+    const args = Object.create(null);
+    while (params) {
+      const parameter = /^<parameter name="([\w.-]+)" string="(true|false)">([\s\S]*?)<\/parameter>\s*/.exec(params);
+      if (!parameter || Object.hasOwn(args, parameter[1])) return null;
+      try { args[parameter[1]] = parameter[2] === "true" ? parameter[3] : JSON.parse(parameter[3]); }
+      catch { return null; }
+      params = params.slice(parameter[0].length);
+    }
+    if (!safeObject(args)) return null;
+    calls.push({ name: invoke[1], arguments: args });
+    rest = rest.slice(invoke[0].length);
+  }
+  return calls.length ? calls : null;
+}
+
+export function stripSentinels(text) {
+  // Code examples are literal, not a control channel.
+  let fence = null;
+  return String(text).split("\n").map((line) => {
+    const opening = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (opening && opening[1][0] === fence[0] && opening[1].length >= fence.length &&
+        !line.slice(opening[0].length).trim()) fence = null;
+      return line;
+    }
+    if (opening) { fence = opening[1]; return line; }
+    return line.split(/(`+[^`]+?`+)/g).map((part, index) => index % 2 ? part : part.replace(marker, "")).join("");
+  }).join("\n");
+}
+
+export function parseRawToolCalls(text, tools, validate = validateToolCall) {
+  const clean = String(text).trim();
+  if (!clean || clean.length > 262144) return [];
+  let candidates = [];
+  const wrapped = /^<tool_call>\s*([\s\S]*?)\s*<\/tool_call>$/.exec(clean);
+  const fenced = /^(```|~~~)(tool_call|json)\s*\n([\s\S]*?)\n\1\s*$/.exec(clean);
+  if (wrapped) candidates = [jsonCall(wrapped[1], true)];
+  else if (fenced) candidates = [jsonCall(fenced[3], fenced[2] === "tool_call")];
+  else if (/^<[|｜]DSML[|｜]/.test(clean)) candidates = dsmlCalls(clean) || [];
+  else candidates = [jsonCall(clean)];
+  if (!candidates.length || candidates.some((call) => !call)) return [];
+  try {
+    return candidates.map((candidate) => {
+      const call = { type: "toolCall", id: "raw_" + randomUUID().replace(/-/g, ""), ...candidate };
+      const definition = tools.find((tool) => tool.name === call.name);
+      if (!definition) throw new Error("Unknown tool");
+      // Pi validates again just before execution.
+      if (Object.keys(call.arguments).some((key) => !Object.hasOwn(definition.parameters?.properties || {}, key)))
+        throw new Error("Unknown argument");
+      return { ...call, arguments: validate(tools, call) };
+    });
+  } catch { return []; }
+}
+
+export function adaptMessage(message, tools, validate) {
+  const content = message.content || [];
+  if (!tools.length) return { ...message, content: content.filter((part) => part.type !== "toolCall")
+    .map((part) => part.type === "text" ? { ...part, text: stripSentinels(part.text) } : part),
+    stopReason: message.stopReason === "toolUse" ? "stop" : message.stopReason };
+  const native = content.some((part) => part.type === "toolCall");
+  const text = content.filter((part) => part.type === "text").map((part) => part.text).join("");
+  const raw = !native && ["stop", "toolUse"].includes(message.stopReason) ? parseRawToolCalls(text, tools, validate) : [];
+  const next = content.flatMap((part) => {
+    if (part.type === "text") return raw.length ? [] : [{ ...part, text: stripSentinels(part.text) }];
+    return [part];
+  });
+  return { ...message, content: [...next, ...raw], stopReason: raw.length ? "toolUse" : message.stopReason };
+}
+
+export function wrapStream(base, { capabilities, downgrade, budget, progress, validate }) {
+  return async (model, context, options) => {
+    // Buffer each provider response until its final content is known; executing on
+    // partial JSON would allow ordinary code examples to become commands.
+    let response;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      budget?.();
+      const capability = capabilities(model);
+      const request = requestFor(model, context, options, capability);
+      try {
+        const stream = await base(request.model, request.context, request.options);
+        for await (const event of stream) progress?.(event);
+        response = await stream.result();
+      } catch (error) {
+        const rejected = rejectedCapability(error, capability);
+        if (!rejected || attempt === 2 || options?.signal?.aborted) throw error;
+        downgrade(model, rejected);
+        continue;
+      }
+      const rejected = response.stopReason === "error" && rejectedCapability(response.errorMessage, capability);
+      if (rejected && attempt < 2 && !options?.signal?.aborted) {
+        downgrade(model, rejected);
+        continue;
+      }
+      response = adaptMessage(response, request.context.tools || [], validate);
+      break;
+    }
+    const result = createAssistantMessageEventStream();
+    if (["error", "aborted"].includes(response.stopReason)) {
+      result.push({ type: "error", reason: response.stopReason, error: response });
+    } else {
+      result.push({ type: "start", partial: response });
+      result.push({ type: "done", reason: response.stopReason, message: response });
+    }
+    result.end(response);
+    return result;
+  };
+}

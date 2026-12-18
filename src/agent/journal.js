@@ -1,49 +1,27 @@
-// File snapshots kept in memory for the current change set. The agent may touch
-// the same file twice in one turn, so only the first snapshot of a file is kept:
-// undo has to return to the state before the turn started, not one step back.
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { unlink, writeFile } from "node:fs/promises";
+import { confinedPath } from "./policy.js";
 
-export function createJournal() {
-  // Absolute path -> original text, or null when the file did not exist yet.
-  const first = new Map();
-  return {
-    /**
-     * Records the file as it is on disk right now. Called before a tool writes.
-     */
-    async remember(path) {
-      if (first.has(path)) return;
-      try {
-        first.set(path, await readFile(path, "utf8"));
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-        first.set(path, null);
-      }
-    },
-    size: () => first.size,
-    files: () => [...first.keys()],
-    /**
-     * Puts every file back and empties the journal. A file that did not exist
-     * before the turn is left as an empty file rather than deleted, because it
-     * may well be what the user asked for and removing it is not undoable.
-     */
-    async restore() {
-      const restored = [];
-      for (const [path, text] of first) {
-        try {
-          if (text === null) await writeFile(path, "");
-          else {
-            await mkdir(dirname(path), { recursive: true });
-            await writeFile(path, text);
-          }
-          restored.push({ path, restored: true });
-        } catch (error) {
-          restored.push({ path, restored: false, reason: String(error.message || error) });
-        }
-      }
-      first.clear();
-      return restored;
-    },
-    clear: () => first.clear(),
-  };
+export function createJournal(root, readOptional) {
+  const changes = new Map();
+  function record(path, before, after) {
+    const previous = changes.get(path);
+    changes.set(path, { path, before: previous ? previous.before : before, after });
+  }
+  async function restore() {
+    const restored = [];
+    for (const change of [...changes.values()].reverse()) {
+      await confinedPath(root, change.path, { edit: true });
+      if (await readOptional(change.path) !== change.after)
+        throw new Error("Cannot undo: file was changed after Codemonkey edited it: " + change.path);
+    }
+    for (const change of [...changes.values()].reverse()) {
+      await confinedPath(root, change.path, { edit: true });
+      if (change.before === null) await unlink(change.path);
+      else await writeFile(change.path, change.before, "utf8");
+      changes.delete(change.path);
+      restored.push(change);
+    }
+    return restored;
+  }
+  return { record, restore, clear: () => changes.clear() };
 }

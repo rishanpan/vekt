@@ -11,10 +11,14 @@ function nextGeneration() {
   return lastGeneration;
 }
 
-export function createAgentClient({ invoke, listen, workspace, onChange, watchdogMs = 30000 }) {
+export function createAgentClient({ invoke, listen, workspace, onChange, watchdogMs = 150000 }) {
   let connection = null;
   let active = null;
   let model = "";
+  let mode = "approval";
+  let effort = "off";
+  let supportedParameters;
+  const modelCapabilities = new Map();
   let buffer = "";
   let timer = null;
   let sequence = 0;
@@ -24,6 +28,14 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
   const client = {
     start, stop, prompt, abort, approve, acceptHunks, rejectHunks,
     undo, setModel, newSession, receive, messages,
+    configure(options = {}) {
+      mode = options.mode === "persistent" ? "persistent" : "approval";
+      effort = ["off", "low", "medium", "high"].includes(options.effort) ? options.effort : "off";
+      supportedParameters = options.supportedParameters;
+    },
+    capabilitiesFor: (id) => modelCapabilities.get(String(id).replace(/^openrouter\//, "")),
+    currentModel: () => model,
+    status: "",
     onChange,
     isRunning: () => active !== null,
   };
@@ -60,6 +72,7 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
     clearTimer();
     const turn = active;
     active = null;
+    client.status = "";
     turn?.settle();
     approvals.clear();
     for (const entry of messages) {
@@ -153,6 +166,7 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
         delta(message.type, message.text);
         break;
       case "tool_start":
+        client.status = "";
         append({
           role: "tool",
           id: message.toolCallId,
@@ -166,6 +180,7 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
         break;
       case "tool_update":
         if (tool) tool.output = message.text;
+        else if (!message.toolCallId) client.status = message.text;
         notify();
         break;
       case "tool_end":
@@ -183,9 +198,10 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
           role: "diff",
           toolCallId: message.toolCallId,
           files: message.files || (message.path ? [{
-            path: message.path, before: message.before, after: message.after,
+            path: message.path, before: message.before, after: message.after, hunks: message.hunks,
           }] : []),
           text: tool?.title || "Proposed change",
+          automatic: !!message.automatic,
         });
         break;
       case "awaiting_approval":
@@ -206,7 +222,8 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
         break;
       case "model_set":
         model = message.model;
-        append({ role: "note", text: "Model: " + message.model });
+        if (message.capabilities) modelCapabilities.set(model, message.capabilities);
+        notify();
         break;
       case "undo_done":
         append({
@@ -215,6 +232,8 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
         });
         break;
       case "session_started":
+        if (message.model) model = message.model;
+        if (message.capabilities) modelCapabilities.set(model, message.capabilities);
         append({ role: "note", text: "New session" });
         break;
       case "turn_end":
@@ -307,11 +326,12 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
     const settled = new Promise((resolve) => { settle = resolve; });
     const turn = { id: "t" + ++turnSequence, settle };
     active = turn;
+    client.status = "Generating response";
     append({ role: "user", text: clean });
     armWatchdog();
     if (!(await Promise.race([start(), settled.then(() => false)])) || active !== turn) return;
     const sent = await Promise.race([
-      send({ type: "prompt", text: clean, turnId: turn.id }),
+      send({ type: "prompt", text: clean, turnId: turn.id, mode, effort, supportedParameters }),
       settled.then(() => false),
     ]);
     if (!sent && active === turn) {
@@ -330,16 +350,17 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
     else void retire(c);
   }
 
-  async function decide(type, toolCallId, decision) {
+  async function decide(type, toolCallId, decision, hunks) {
     if (!active || !approvals.has(toolCallId)) return false;
-    return send({ type, toolCallId, decision, turnId: active.id });
+    return send({ type, toolCallId, decision, hunks, turnId: active.id });
   }
 
   function approve(id, decision) { return decide("approve", id, decision); }
-  function acceptHunks(id) { return decide("accept_hunks", id, "allow"); }
+  function acceptHunks(id, hunks) { return decide("accept_hunks", id, "allow", hunks); }
   function rejectHunks(id) { return decide("reject_hunks", id, "deny"); }
 
   async function undo() {
+    if (active) return false;
     if (!connection?.started) {
       append({ role: "note", text: "Nothing to undo" });
       return false;
@@ -348,6 +369,7 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
   }
 
   async function setModel(next) {
+    if (active) return false;
     const c = connection;
     if (!c) {
       model = next;

@@ -3,6 +3,8 @@
 // batched in an animation frame, because a turn can produce hundreds of deltas
 // and the DOM does not need each one separately.
 import { renderMarkdown } from "./markdown-lite.js";
+import "katex/dist/katex.min.css";
+import "./agent-rendering.css";
 import markSource from "./codemonkey.svg?raw";
 
 /** The colour mark for the header and the empty state; the bar uses the glyph. */
@@ -15,7 +17,9 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   let visible = false;
   let frame = 0;
   let activeModel = model;
-  const renderedTokens = new Map();
+  const renderedRows = new Map();
+  const hunkSelections = new Map();
+  let diffModels = [];
   let transcript = null;
   let diffEditor = null;
   let input = null;
@@ -56,6 +60,23 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   input.rows = 3;
   input.placeholder = "Ask Codemonkey to change something in this folder";
   input.setAttribute("aria-label", "Message Codemonkey");
+  const options = el("div", "agent-composer-options");
+  const modeSelect = el("select", "agent-mode");
+  modeSelect.setAttribute("aria-label", "Execution mode");
+  const effortSelect = el("select", "agent-effort");
+  effortSelect.setAttribute("aria-label", "Thinking effort");
+  for (const [value, label] of [["approval", "Approval"], ["persistent", "Persistent (Autonomous)"]]) {
+    const option = el("option", "", label);
+    option.value = value;
+    modeSelect.append(option);
+  }
+  for (const [value, label] of [["off", "Thinking off"], ["low", "Thinking low"], ["medium", "Thinking medium"], ["high", "Thinking high"]]) {
+    const option = el("option", "", label);
+    option.value = value;
+    effortSelect.append(option);
+  }
+  const modeHint = el("small", "agent-mode-hint");
+  options.append(modeSelect, effortSelect);
   const buttons = el("div", "agent-buttons");
   const sendButton = el("button", "primary", "Send");
   sendButton.type = "button";
@@ -63,8 +84,10 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   stopButton.type = "button";
   stopButton.disabled = true;
   const hint = el("span", "agent-hint", "Enter to send, Shift+Enter for a new line");
+  const progress = el("small", "agent-response-status");
+  progress.setAttribute("role", "status");
   buttons.append(sendButton, stopButton, hint);
-  composer.append(input, buttons);
+  composer.append(input, options, modeHint, buttons, progress);
   root.append(head, transcript, composer);
 
   const diffHost = el("div", "agent-diff");
@@ -85,60 +108,120 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     }
     if (current) modelSelect.value = current;
   }
+  function savedEffort(id) {
+    try { return localStorage.getItem("vekt.codemonkey.effort." + id) || "off"; }
+    catch { return "off"; }
+  }
+
+  function configureComposer() {
+    const current = models.find((entry) => entry.id === activeModel);
+    const capability = client?.capabilitiesFor?.(activeModel);
+    const supported = current?.supported_parameters;
+    const canThink = capability?.thinking ?? (Array.isArray(supported)
+      ? supported.some((item) => ["reasoning", "reasoning_effort", "include_reasoning"].includes(item))
+      : current?.reasoning !== false);
+    effortSelect.disabled = !canThink || !!client?.isRunning();
+    if (!canThink) effortSelect.value = "off";
+    modeHint.textContent = capability?.tools === false ? "Text only · File edits unavailable"
+      : modeSelect.value === "persistent" ? "Autonomous edits · Risky commands still require approval"
+      : "Every write and command requires approval";
+    client?.configure?.({ mode: modeSelect.value, effort: effortSelect.value,
+      supportedParameters: Array.isArray(supported) ? supported : undefined });
+  }
+
+  modeSelect.onchange = configureComposer;
+  effortSelect.onchange = () => {
+    try { localStorage.setItem("vekt.codemonkey.effort." + activeModel, effortSelect.value); } catch {}
+    configureComposer();
+  };
   setModels(models, activeModel);
+  effortSelect.value = savedEffort(activeModel);
+  configureComposer();
 
   /** Only the words that changed since the last paint are re-rendered. */
   function paint() {
     frame = 0;
     const messages = client?.messages || [];
-    transcript.replaceChildren();
-    if (!messages.length) transcript.append(empty);
-    for (const message of messages) {
-      if (message.role === "tool") {
-        transcript.append(toolCard(message));
-        continue;
-      }
-      if (message.role === "diff") {
-        transcript.append(diffCard(message));
-        continue;
-      }
-      const row = el("div", `agent-message agent-${message.role}`);
-      if (message.role === "user") row.append(el("p", "", message.text));
-      else if (message.role === "thinking")
-        row.append(el("p", "agent-thinking", message.text.slice(-400)));
-      else if (message.role === "note") row.append(el("p", "agent-note", message.text));
-      else if (message.role === "error") row.append(el("p", "agent-error", message.text));
-      else {
-        const body = el("div", "agent-markdown");
-        const previous = renderedTokens.get(message.id) || 0;
-        const text = message.text;
-        const stable = text.slice(0, Math.max(previous, lastCompleteLine(text)));
-        const tail = text.slice(stable.length);
-        body.innerHTML = renderMarkdown(stable) + (tail ? `<p class="agent-streaming">${escapeTail(tail)}</p>` : "");
-        renderedTokens.set(message.id, stable.length);
-        row.append(body);
-      }
-      transcript.append(row);
+    const running = !!client?.isRunning();
+    const follow = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 64;
+    const ids = new Set(messages.map((message) => message.id));
+    for (const [id, entry] of renderedRows) {
+      if (!ids.has(id)) { entry.row.remove(); renderedRows.delete(id); }
     }
-    transcript.scrollTop = transcript.scrollHeight;
+    empty.hidden = !!messages.length;
+    if (!empty.isConnected) transcript.append(empty);
+    for (const message of messages) {
+      const tool = messages.find((entry) => entry.role === "tool" && entry.id === message.toolCallId);
+      const signature = JSON.stringify([message, message.role === "diff" ? tool?.approval : null]);
+      const old = renderedRows.get(message.id);
+      if (old?.signature === signature) continue;
+      let row;
+      if (message.role === "tool") row = toolCard(message);
+      else if (message.role === "diff") row = diffCard(message, !!tool?.approval);
+      else {
+        row = el("div", `agent-message agent-${message.role}`);
+        if (message.role === "assistant") {
+          const body = el("div", "agent-markdown");
+          body.innerHTML = renderMarkdown(message.text);
+          row.append(body);
+        } else if (message.role === "thinking") {
+          const detail = el("details", "agent-thinking-detail");
+          detail.append(el("summary", "", "Reasoning"), el("p", "agent-thinking", message.text.slice(-2000)));
+          row.append(detail);
+        } else row.append(el("p", "", message.text));
+      }
+      if (old) old.row.replaceWith(row);
+      else transcript.append(row);
+      renderedRows.set(message.id, { row, signature });
+    }
+    progress.textContent = running ? client?.status || "Working" : "";
+    progress.hidden = !running;
+    stopButton.disabled = !running;
+    sendButton.disabled = running;
+    modelSelect.disabled = running;
+    modeSelect.disabled = running;
+    undoButton.disabled = running;
+    newButton.disabled = running;
+    configureComposer();
+    if (follow) transcript.scrollTop = transcript.scrollHeight;
   }
 
-  // Only whole lines are rendered as markdown; the growing last line stays text.
-  function lastCompleteLine(text) {
-    const at = text.lastIndexOf("\n");
-    return at < 0 ? 0 : at + 1;
+  async function copyCode(text) {
+    if (navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(text); return; } catch {}
+    }
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.position = "fixed";
+    field.style.opacity = "0";
+    root.append(field);
+    field.select();
+    try {
+      if (!document.execCommand("copy")) throw new Error("Clipboard unavailable.");
+    } finally { field.remove(); }
   }
 
-  const escapeTail = (text) =>
-    text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  transcript.addEventListener("click", async (event) => {
+    const button = event.target.closest(".md-copy");
+    if (!button) return;
+    const code = button.closest(".md-code-block")?.querySelector("pre code");
+    if (!code) return;
+    try {
+      await copyCode(code.textContent);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    } catch { button.textContent = "Copy failed"; }
+    button.focus();
+  });
 
   function toolCard(message) {
     const card = el("div", "agent-tool");
-    card.append(el("strong", "", message.title));
+    card.append(el("strong", "", message.title), el("span", "agent-tool-state", message.done ? (message.isError ? "Failed" : "Finished") : "Running"));
     const preview = previewOf(message.args);
     if (preview) card.append(el("pre", "agent-tool-preview", preview));
-    if (message.output) card.append(el("pre", "agent-tool-output", message.output.slice(-1200)));
-    if (message.approval) {
+    if (message.output) card.append(el("pre", "agent-tool-output", message.output.slice(-10000)));
+    if (message.approval && message.approval.kind !== "diff") {
       const row = el("div", "agent-approve");
       row.append(
         el("span", "", message.approval.command ? `Run: ${message.approval.command}` : "Write files?"),
@@ -166,29 +249,73 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     return text.slice(0, 160);
   }
 
-  function diffCard(message) {
+  function diffCard(message, waiting) {
     const card = el("div", "agent-diffcard");
-    card.append(el("strong", "", message.text || "Proposed change"));
+    card.append(el("strong", "", message.automatic ? "Automatic edit proposal" : "Proposed change"));
     for (const file of message.files || []) {
       const row = el("div", "agent-file");
       row.append(el("span", "", file.path));
-      const view = el("button", "", "View");
+      const view = el("button", "", "View diff");
       view.type = "button";
       view.onclick = () => showDiff(file);
-      const accept = el("button", "primary", "Accept");
-      accept.type = "button";
-      accept.onclick = () => client?.acceptHunks(message.toolCallId);
-      const reject = el("button", "", "Reject");
-      reject.type = "button";
-      reject.onclick = () => client?.rejectHunks(message.toolCallId);
-      row.append(view, accept, reject);
+      row.append(view);
       card.append(row);
+      const hunks = file.hunks || [];
+      let selected = hunkSelections.get(message.toolCallId);
+      if (!selected) {
+        selected = new Set(hunks.map((hunk) => hunk.id));
+        hunkSelections.set(message.toolCallId, selected);
+      }
+      for (const hunk of hunks) {
+        const section = el("div", "agent-hunk");
+        const header = el("label", "agent-hunk-header");
+        if (waiting) {
+          const check = el("input");
+          check.type = "checkbox";
+          check.checked = selected.has(hunk.id);
+          check.onchange = () => {
+            if (check.checked) selected.add(hunk.id); else selected.delete(hunk.id);
+          };
+          header.append(check);
+        }
+        header.append(el("span", "", "Lines " + hunk.oldLine + " → " + hunk.newLine));
+        section.append(header);
+        const pre = el("pre", "agent-inline-diff");
+        for (const [kind, value, start] of [["removed", hunk.before, hunk.oldLine], ["added", hunk.after, hunk.newLine]]) {
+          const lines = String(value).split("\n");
+          if (lines.at(-1) === "") lines.pop();
+          for (let index = 0; index < lines.length; index += 1) {
+            const line = el("div", "agent-diff-line " + kind);
+            line.append(el("span", "agent-diff-number", String(start + index)),
+              el("span", "agent-diff-sign", kind === "added" ? "+" : "-"),
+              el("span", "agent-diff-text", lines[index]));
+            pre.append(line);
+          }
+        }
+        section.append(pre);
+        card.append(section);
+      }
+      if (waiting) {
+        const actions = el("div", "agent-diff-actions");
+        const accept = el("button", "primary", "Accept file");
+        const partial = el("button", "", "Apply selected");
+        const reject = el("button", "", "Reject file");
+        for (const button of [accept, partial, reject]) button.type = "button";
+        accept.onclick = () => client?.acceptHunks(message.toolCallId);
+        partial.onclick = () => client?.acceptHunks(message.toolCallId, [...selected]);
+        reject.onclick = () => client?.rejectHunks(message.toolCallId);
+        actions.append(accept, partial, reject);
+        card.append(actions);
+      }
     }
-    const all = el("button", "", "Accept all files");
-    all.type = "button";
-    all.onclick = () => client?.acceptHunks(message.toolCallId);
-    card.append(all);
     return card;
+  }
+
+  function disposeDiff() {
+    diffEditor?.dispose();
+    diffEditor = null;
+    for (const model of diffModels) model.dispose();
+    diffModels = [];
   }
 
   /** The changed file beside its previous text, read only on the left. */
@@ -203,16 +330,20 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     close.onclick = () => {
       diffHost.hidden = true;
       diffHost.replaceChildren();
+      disposeDiff();
     };
     bar.append(close);
     const host = el("div", "agent-diffbody");
     diffHost.append(bar, host);
-    diffEditor?.dispose();
+    disposeDiff();
     const language = languageFor(file.path);
     const before = monaco.editor.createModel(String(file.before ?? ""), language);
     const after = monaco.editor.createModel(String(file.after ?? ""), language);
+    diffModels = [before, after];
     diffEditor = monaco.editor.createDiffEditor(host, {
       readOnly: true,
+      originalEditable: false,
+      lineNumbers: "on",
       renderSideBySide: false,
       minimap: { enabled: false },
       automaticLayout: true,
@@ -238,15 +369,21 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   const onClient = () => schedule();
 
   function setClient(next) {
+    if (client && client !== next) client.onChange = null;
     client = next;
+    renderedRows.clear();
+    transcript.replaceChildren();
+    hunkSelections.clear();
     client.onChange = onClient;
+    configureComposer();
     setModels(models, activeModel);
     schedule();
   }
 
   async function submit() {
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || client?.isRunning()) return;
+    configureComposer();
     input.value = "";
     await onCommand("send", text);
     stopButton.disabled = !client?.isRunning();
@@ -267,6 +404,8 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   closeButton.onclick = () => hide();
   modelSelect.onchange = () => {
     activeModel = modelSelect.value;
+    effortSelect.value = savedEffort(activeModel);
+    configureComposer();
     onCommand("model", activeModel);
   };
 
@@ -277,6 +416,8 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
       models = list;
       if (current) activeModel = current;
       setModels(list, activeModel);
+      effortSelect.value = savedEffort(activeModel);
+      configureComposer();
     },
     setRunning(running) {
       stopButton.disabled = !running;
@@ -296,8 +437,7 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
       root.hidden = true;
       diffHost.hidden = true;
       diffHost.replaceChildren();
-      diffEditor?.dispose();
-      diffEditor = null;
+      disposeDiff();
       onCommand("closed");
     },
     toggle() {

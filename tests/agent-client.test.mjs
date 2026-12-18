@@ -102,3 +102,23 @@ test("approval reset settles duplicate and pending requests", async () => {
   approvals.denyAll();
   assert.equal(await approvals.ask("late"), "deny");
 });
+
+test("mode, effort and selected hunks travel through the existing wire contract", async () => {
+  const host = fakeHost();
+  const client = createAgentClient({ ...host, workspace: "/tmp/example", watchdogMs: 200 });
+  await client.start("vendor/model");
+  client.configure({ mode: "persistent", effort: "high", supportedParameters: ["tools", "reasoning"] });
+  await client.prompt("test");
+  const prompt = host.calls.findLast((call) => call.name === "agent_send").args.message;
+  assert.equal(prompt.mode, "persistent");
+  assert.equal(prompt.effort, "high");
+  assert.deepEqual(prompt.supportedParameters, ["tools", "reasoning"]);
+  host.emit({ type: "tool_start", turnId: prompt.turnId, toolCallId: "a", tool: "edit" });
+  host.emit({ type: "diff_proposed", turnId: prompt.turnId, toolCallId: "a", path: "x", before: "a", after: "b", hunks: [{ id: "1" }] });
+  host.emit({ type: "awaiting_approval", turnId: prompt.turnId, toolCallId: "a", kind: "diff" });
+  await client.acceptHunks("a", ["1"]);
+  const accepted = host.calls.findLast((call) => call.name === "agent_send").args.message;
+  assert.deepEqual(accepted.hunks, ["1"]);
+  host.emit({ type: "turn_end", turnId: prompt.turnId });
+  await client.stop();
+});
