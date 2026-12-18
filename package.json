@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
-    "build": "npm run check:deps && vite build",
+    "build": "npm run check:deps && node scripts/sync-resources.mjs && vite build",
     "tauri": "tauri",
     "postinstall": "node scripts/prepare-icons.mjs && node scripts/prepare-pyright.mjs && node scripts/prepare-lsp.mjs && node scripts/prepare-agent.mjs && node scripts/prepare-ext-host.mjs",
     "test": "node --test tests/*.test.js",
