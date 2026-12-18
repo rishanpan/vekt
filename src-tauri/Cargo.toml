@@ -1,6 +1,6 @@
 [package]
 name = "vekt"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "A lightweight native code editor built with Rust and Tauri"
 authors = ["Rishan Pancham"]

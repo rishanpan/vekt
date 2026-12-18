@@ -597,7 +597,7 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
               documentSymbol: { hierarchicalDocumentSymbolSupport: true },
             },
           },
-          clientInfo: { name: "VEKT", version: "0.2.1" },
+          clientInfo: { name: "VEKT", version: "0.2.2" },
         });
         if (ticket !== epoch) throw Error("Language server start cancelled");
         // `initialized` is what makes a server read anything after the handshake.

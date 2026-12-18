@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.2
+- Fixed Codemonkey not opening when no folder is open: clicking either Codemonkey button showed an error instead of the panel. The editor is now loaded first, so the panel opens and closes normally on the welcome screen too
+
 ## 0.2.1
 - Added a Codemonkey button to the title bar, just left of the layout toggles, that opens and closes the panel like the activity bar button and stays in sync with it
 - Extension details open as a full page in the editor area, with the Extensions list kept in the sidebar

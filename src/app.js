@@ -1331,7 +1331,7 @@ function showSettings() {
       el("span", "setting-value", "Manual"),
     ],
   ]);
-  const about = el("p", "settings-about", "VEKT 0.2.1");
+  const about = el("p", "settings-about", "VEKT 0.2.2");
   groups.append(about);
   page.append(head, wrap);
   const empty = el("p", "settings-empty", "No settings match your search.");
@@ -2750,6 +2750,9 @@ async function ensureAgent() {
   startingAgent = (async () => {
     const { createAgentClient } = await import("./agent-client.js");
     const { listen } = await import("@tauri-apps/api/event");
+    // The panel highlights code and draws diffs with Monaco, which is only
+    // loaded once a file has been opened. With no folder open, load it first.
+    await ensureEditor();
     agentModels = await invoke("ai_agent_models").catch(() => []);
     const chosen = settings["ai.codemonkeyModel"] || CODEMONKEY_DEFAULT_MODEL;
     if (!agentPanel) {
