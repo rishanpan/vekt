@@ -20,7 +20,7 @@ I wanted something that felt like VS Code when I'm editing, but that opens insta
 
 - **Monaco editor**: the same editing engine as VS Code, with multi-cursor, minimap, find/replace, split view, breadcrumbs and an outline
 - **Proper syntax highlighting** through TextMate grammars (Shiki), loaded lazily per language, plus SystemVerilog/Verilog and LaTeX
-- **IntelliSense** for Python, TypeScript, JavaScript and JSON from bundled language servers: diagnostics, hover, go-to-definition and rename, plus Rust through rust-analyzer when it is on your PATH
+- **IntelliSense** for Python, TypeScript, JavaScript, JSON, HTML and CSS from bundled language servers: diagnostics, hover, go-to-definition and rename, plus Rust through rust-analyzer when it is on your PATH
 - **Integrated terminal**: real PTYs via `portable-pty`, several sessions at once, and they keep running when you hide the panel
 - **Run button / F5** runs the current file in a fresh terminal
 - **Quick open, command palette and workspace search** (Ctrl+P, Ctrl+Shift+P)

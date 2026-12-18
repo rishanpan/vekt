@@ -6,6 +6,8 @@ export const MARKERS = {
   javascript: ["tsconfig.json", "jsconfig.json", "package.json"],
   rust: ["Cargo.toml", ".git"],
   python: ["pyproject.toml", "setup.py", "requirements.txt", ".git"],
+  html: [".git"],
+  css: [".git"],
   json: [".git"],
 };
 
@@ -47,6 +49,8 @@ export const SERVER_LABELS = {
   python: "Pyright",
   typescript: "TypeScript",
   javascript: "TypeScript",
+  html: "HTML",
+  css: "CSS",
   json: "JSON",
   rust: "rust-analyzer",
 };
@@ -59,8 +63,13 @@ const LANGUAGE_NAMES = {
   python: "Python",
   typescript: "TypeScript",
   javascript: "JavaScript",
+  html: "HTML",
+  css: "CSS",
   json: "JSON",
   rust: "Rust",
+  c: "C",
+  cpp: "C++",
+  go: "Go",
 };
 
 export const languageName = (languageId) => LANGUAGE_NAMES[languageId] || languageId;

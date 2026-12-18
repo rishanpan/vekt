@@ -7,9 +7,9 @@ import {
   settingKey,
   overrideFor,
   enabledFor,
-  statusText,
   serverIds,
   serverLabel,
+  statusText,
 } from "../src/lsp-roots.js";
 
 const files = (...paths) => (p) => paths.includes(p);
@@ -55,27 +55,29 @@ test("only markers of the right language count", () => {
 
 test("settings read back with sane defaults", () => {
   assert.equal(settingKey("rust", "enabled"), "lsp.rust.enabled");
-  assert.equal(overrideFor({ "lsp.rust.path": "  /opt/bin/rust-analyzer " }, "rust"), "/opt/bin/rust-analyzer");
-  assert.equal(overrideFor({}, "rust"), "");
-  assert.equal(enabledFor({}, "json"), true);
-  assert.equal(enabledFor({ "lsp.json.enabled": false }, "json"), false);
-  assert.equal(enabledFor({ "lsp.json.enabled": "no" }, "json"), true);
+  assert.equal(overrideFor({ "lsp.c.path": "  /opt/llvm/bin/clangd " }, "c"), "/opt/llvm/bin/clangd");
+  assert.equal(overrideFor({}, "c"), "");
+  assert.equal(enabledFor({}, "go"), true);
+  assert.equal(enabledFor({ "lsp.go.enabled": false }, "go"), false);
+  assert.equal(enabledFor({ "lsp.go.enabled": "no" }, "go"), true);
 });
 
 test("status line joins the languages that have something to say", () => {
   assert.equal(
-    statusText({ Pyright: "ready", "rust-analyzer": "idle", JSON: "" }),
+    statusText({ Pyright: "ready", "rust-analyzer": "idle", clangd: "" }),
     "Pyright: ready · rust-analyzer: idle",
   );
   assert.equal(statusText({}), "");
 });
 
-test("only the five supported languages carry a server", () => {
-  for (const id of ["python", "typescript", "javascript", "json", "rust"]) {
+test("only the languages we can host carry a server", () => {
+  for (const id of ["python", "typescript", "javascript", "json", "html", "css", "rust"]) {
     assert.equal(serverIds.includes(id), true);
     assert.notEqual(serverLabel(id), id);
   }
-  for (const id of ["html", "css", "go", "c", "cpp"]) {
+  // Go and the C family need toolchains we do not ship, so they stay out
+  // rather than promise a server that can never start.
+  for (const id of ["go", "c", "cpp"]) {
     assert.equal(serverIds.includes(id), false);
   }
 });

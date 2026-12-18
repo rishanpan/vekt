@@ -14,6 +14,16 @@ export const SERVERS = {
     program: "typescript-language-server/lib/cli.mjs",
     args: ["--stdio"],
   },
+  html: {
+    label: "HTML",
+    program: "vscode-langservers-extracted/lib/html-language-server/node/htmlServerMain.js",
+    args: ["--stdio"],
+  },
+  css: {
+    label: "CSS",
+    program: "vscode-langservers-extracted/lib/css-language-server/node/cssServerMain.js",
+    args: ["--stdio"],
+  },
   json: {
     label: "JSON",
     program: "vscode-langservers-extracted/lib/json-language-server/node/jsonServerMain.js",
@@ -21,6 +31,9 @@ export const SERVERS = {
   },
   // These are not bundled: they are found on PATH, or given a path in Settings.
   rust: { label: "rust-analyzer", program: "rust-analyzer", args: [], onPath: true },
+  c: { label: "clangd", program: "clangd", args: [], onPath: true },
+  cpp: { label: "clangd", program: "clangd", args: [], onPath: true },
+  go: { label: "gopls", program: "gopls", args: [], onPath: true },
 };
 
 export function serverFor(languageId) {

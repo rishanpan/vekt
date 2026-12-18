@@ -3,7 +3,7 @@
 Things I know about in 0.2.0. If you hit something else, please open an issue.
 
 - **The Windows installer isn't code-signed.** Windows SmartScreen may show a warning the first time you run it. Check the SHA256 in the release notes if you want to be sure you got the right file.
-- **IntelliSense covers five languages.** Python, TypeScript, JavaScript, JSON and Rust get completions, hover and diagnostics. Everything else, HTML and CSS included, is syntax highlighting only.
+- **IntelliSense covers seven languages.** Python, TypeScript, JavaScript, JSON, HTML and CSS get completions, hover and diagnostics from servers bundled with the app; Rust gets them from rust-analyzer when it is on your PATH. Go and the C family are syntax highlighting only, because their toolchains are not bundled.
 - **Rust needs rust-analyzer installed.** The other four ship inside the app; Rust uses rust-analyzer from your PATH, and without it Rust files get highlighting only.
 - **Python support needs Node.js.** Pyright runs on Node, so Node.js has to be on your PATH for Python analysis to work.
 - **Codemonkey needs an OpenRouter key.** Get one at openrouter.ai; add it in Settings > AI and it is stored in your system keychain. Without it the panel opens but cannot answer, and inline completions stay off.

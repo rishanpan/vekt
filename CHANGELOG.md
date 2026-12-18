@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.2.0
-- IntelliSense for TypeScript, JavaScript and JSON next to Python, each in its own language server, with the servers bundled in the app instead of downloaded
+- IntelliSense for TypeScript, JavaScript, JSON, HTML and CSS next to Python, each in its own language server, with the servers bundled in the app instead of downloaded
 - Rust gets hover, completions and diagnostics from rust-analyzer when it is on your PATH
 - Codemonkey, a coding assistant in a side panel: it reads and searches your files, proposes edits as diffs you accept or reject, and runs shell commands only after you allow them
 - Inline completions: the next line appears as grey text when you pause, Tab accepts it and Escape dismisses it
