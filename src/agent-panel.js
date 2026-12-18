@@ -1,5 +1,7 @@
 import { paintMarkdown, useSideBySide } from "./markdown-lite.js";
 import { colorizeLoadedFence } from "./textmate.js";
+import { highlightFence } from "./code-highlight.js";
+import { toolBodyHtml, plainPreview } from "./agent-tool-view.js";
 import markSource from "./codemonkey.svg?raw";
 
 /** The colour mark for the header and the empty state; the bar uses the glyph. */
@@ -164,7 +166,8 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
         const budget = turnBudgets.get(turn) || { used: 0 };
         turnBudgets.set(turn, budget);
         paintMarkdown(state.body, state, message.text, running && message === messages.at(-1), budget,
-          (source, language) => colorizeLoadedFence(monaco, source, language));
+          (source, language) => colorizeLoadedFence(monaco, source, language),
+          highlightFence);
         renderedTokens.set(message.id, state);
         row.append(state.body);
       }
@@ -178,9 +181,18 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   function toolCard(message) {
     const card = el("div", "agent-tool");
     card.append(el("strong", "", message.title));
-    const preview = previewOf(message.args);
-    if (preview) card.append(el("pre", "agent-tool-preview", preview));
-    if (message.output) card.append(el("pre", "agent-tool-output", message.output.slice(-1200)));
+    const body = toolBodyHtml(message);
+    if (body) {
+      const view = el("div", "agent-tool-body");
+      view.innerHTML = body;
+      card.append(view);
+    } else {
+      const preview = previewOf(message.args);
+      if (preview) card.append(el("pre", "agent-tool-preview", preview));
+    }
+    // A READ already shows its output, highlighted, in the body above.
+    const outputShown = body && /^read/.test(String(message.tool || message.title || "").toLowerCase());
+    if (message.output && !outputShown) card.append(el("pre", "agent-tool-output", message.output.slice(-1200)));
     if (message.approval) {
       const row = el("div", "agent-approve");
       row.append(
@@ -199,15 +211,7 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     return card;
   }
 
-  function previewOf(args) {
-    if (!args) return "";
-    if (typeof args === "string") return args.slice(0, 160);
-    if (args.command) return String(args.command).slice(0, 160);
-    const text = Object.entries(args)
-      .map(([key, value]) => `${key}: ${typeof value === "string" ? value.split("\n")[0] : JSON.stringify(value)}`)
-      .join("\n");
-    return text.slice(0, 160);
-  }
+  const previewOf = plainPreview;
 
   function diffCard(message) {
     const card = el("div", "agent-diffcard");

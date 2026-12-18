@@ -477,7 +477,7 @@ function decorateFence(pre, fence) {
   return { ...fence, wrapper, code: pre.querySelector("code"), attempted: false };
 }
 
-export function paintMarkdown(body, state, source, streaming, budget, colorize) {
+export function paintMarkdown(body, state, source, streaming, budget, colorize, fallback) {
   const { stable, tail } = splitStreamingText(source, streaming);
   if (state.stable !== stable) {
     const fences = [];
@@ -507,6 +507,14 @@ export function paintMarkdown(body, state, source, streaming, budget, colorize) 
     state.tail = tail;
   }
   for (const fence of state.fences || []) {
+    // Colour the fence now with the built-in tokenizer; TextMate replaces it
+    // below once its grammar has loaded.
+    if (fallback && !fence.fallback && !(streaming && !fence.closed)) {
+      fence.fallback = true;
+      try {
+        fallback(fence.code, fence.raw, fence.lang);
+      } catch {}
+    }
     if (fence.attempted || !canHighlight(fence, streaming, budget.used)) continue;
     let job;
     try {

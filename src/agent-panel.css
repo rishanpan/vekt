@@ -289,3 +289,67 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* Built-in syntax colours for Codemonkey fences and tool boxes. The values come
+   from the active theme (themes.js); the defaults match VEKT Dark. */
+.agent-panel {
+  --tok-keyword: var(--syn-keyword, #c792ea);
+  --tok-string: var(--syn-string, #a7ca91);
+  --tok-number: var(--syn-number, #e5bd86);
+  --tok-comment: var(--syn-comment, #8995a8);
+  --tok-function: var(--syn-function, #8db7f5);
+  --tok-type: var(--syn-type, #65cdbb);
+  --tok-property: var(--syn-property, #91c7fa);
+  --tok-attribute: var(--syn-attribute, #e7bf83);
+  --tok-punctuation: var(--syn-punctuation, #9399a8);
+}
+.agent-panel .tok-keyword { color: var(--tok-keyword); }
+.agent-panel .tok-string, .agent-panel .tok-regexp { color: var(--tok-string); }
+.agent-panel .tok-number, .agent-panel .tok-constant { color: var(--tok-number); }
+.agent-panel .tok-comment { color: var(--tok-comment); font-style: italic; }
+.agent-panel .tok-function, .agent-panel .tok-tag { color: var(--tok-function); }
+.agent-panel .tok-type { color: var(--tok-type); }
+.agent-panel .tok-property, .agent-panel .tok-variable, .agent-panel .tok-meta { color: var(--tok-property); }
+.agent-panel .tok-attribute { color: var(--tok-attribute); }
+.agent-panel .tok-punctuation { color: var(--tok-punctuation); }
+
+.agent-tool-body { margin-top: 5px; min-width: 0; }
+.agent-tool-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 4px;
+  font-family: var(--mono, monospace);
+  color: var(--fg);
+}
+.agent-tool-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-tool-range { flex-shrink: 0; color: var(--muted); }
+.agent-panel .agent-tool-code {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  font-family: var(--mono, monospace);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 2;
+  color: var(--fg);
+}
+.agent-panel .agent-tool-code code { padding: 0; font: inherit; background: transparent; }
+.agent-panel .agent-tool-diff { padding: 4px 0; }
+.agent-tool-diff .agent-diff-line { padding: 0 8px 0 2px; }
+.agent-tool-diff .agent-diff-line.hunk { justify-content: center; color: var(--muted); opacity: .8; }
+.agent-tool-diff .agent-diff-line .tok-punctuation { color: var(--tok-punctuation); }
+.agent-tool-more { display: block; padding: 2px 8px 0; color: var(--muted); font-style: italic; }
+.agent-tool-diff .agent-diff-line { display: flex; min-width: max-content; }
+.agent-tool-diff .agent-diff-sign { width: 2ch; flex-shrink: 0; text-align: center; user-select: none; }
+.agent-tool-diff .agent-diff-text { padding-right: 8px; white-space: pre; }
+.agent-tool-diff .agent-diff-line.added { background: color-mix(in srgb, var(--diff-add, #9bcf9a) 16%, transparent); }
+.agent-tool-diff .agent-diff-line.added > .agent-diff-sign { color: var(--diff-add, #9bcf9a); }
+.agent-tool-diff .agent-diff-line.removed { background: color-mix(in srgb, var(--diff-del, #e58b8b) 16%, transparent); }
+.agent-tool-diff .agent-diff-line.removed > .agent-diff-sign { color: var(--diff-del, #e58b8b); }

@@ -167,6 +167,22 @@ export function applyChrome(name) {
   };
   for (const [k, v] of Object.entries(vars)) root.style.setProperty("--" + k, v);
   root.style.colorScheme = light ? "light" : "dark";
+  root.dataset.themeKind = light ? "light" : "dark";
+  // Syntax colours for code shown outside Monaco (Codemonkey fences and tool
+  // boxes), taken from the same palette the editor theme uses.
+  const [, , , , , , kw, str, num, com, fn] = p;
+  const syntax = {
+    "syn-keyword": kw,
+    "syn-string": str,
+    "syn-number": num,
+    "syn-comment": com,
+    "syn-function": fn,
+    "syn-type": light ? "216d6e" : "65cdbb",
+    "syn-property": light ? "1768a4" : "91c7fa",
+    "syn-attribute": light ? "785b10" : "e7bf83",
+    "syn-punctuation": muted.slice(1),
+  };
+  for (const [k, v] of Object.entries(syntax)) root.style.setProperty("--" + k, "#" + v);
 }
 export function registerThemes(m) {
   for (const [name, p] of Object.entries(themes)) {

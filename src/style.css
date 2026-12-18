@@ -85,6 +85,10 @@ input::placeholder {
 [hidden] {
   display: none !important;
 }
+.ico.ico-filled {
+  fill: currentColor;
+  stroke: none;
+}
 .ico {
   width: 16px;
   height: 16px;
