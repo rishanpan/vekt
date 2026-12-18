@@ -4,6 +4,10 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
+  /* A long name or description must be clipped here, never painted over the
+     editor that sits beside the sidebar. */
+  overflow: hidden;
+  contain: layout paint;
   color: var(--fg);
   background: var(--bg);
   font-size: 12px;
@@ -89,7 +93,8 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .ext-row {
@@ -282,9 +287,34 @@
 
 .ext-detail-content {
   min-width: 0;
+  max-width: 100%;
   padding: 8px;
   line-height: 1.5;
+  overflow: hidden;
   overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Anything the renderer emits is bounded by the column it lives in. */
+.ext-detail-content img,
+.ext-detail-content pre,
+.ext-detail-content table {
+  max-width: 100%;
+}
+
+.ext-detail-content img {
+  height: auto;
+}
+
+.ext-detail-content pre,
+.ext-detail-content table {
+  overflow-x: auto;
+}
+
+/* The renderer wraps wide tables, so the wrapper must also be bounded. */
+.ext-detail-content .md-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .ext-detail-content > :first-child {
@@ -366,4 +396,77 @@
 
 .ext-feature-group h4 {
   margin-top: 8px;
+}
+
+/* Code blocks and tables arrive from the shared renderer, which is styled for
+   the chat pane, so the detail column gives them the same treatment here. */
+.ext-detail-content .md-code-block {
+  max-width: 100%;
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--chrome);
+}
+
+.ext-detail-content .md-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 6px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+
+.ext-detail-content .md-code-header button {
+  padding: 1px 5px;
+  font-size: 11px;
+  color: var(--muted);
+  border-radius: 2px;
+}
+
+.ext-detail-content .md-code-header button:hover {
+  color: var(--bright);
+  background: var(--hover);
+}
+
+.ext-detail-content .md-code {
+  margin: 0;
+  padding: 6px;
+  overflow-x: auto;
+  white-space: pre;
+  background: transparent;
+  border: 0;
+}
+
+.ext-detail-content .md-code code {
+  padding: 0;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  background: transparent;
+}
+
+.ext-detail-content .md-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.ext-detail-content .md-table-scroll table {
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.ext-detail-content .md-table-scroll th,
+.ext-detail-content .md-table-scroll td {
+  padding: 3px 6px;
+  text-align: left;
+  border: 1px solid var(--line);
+}
+
+.ext-detail-content .md-table-scroll th {
+  color: var(--bright);
+  background: var(--chrome);
 }

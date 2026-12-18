@@ -7,7 +7,9 @@ import {
 import {
   canManageInstalled, dedupeInstalled, featureGroups, installedListState,
   readInstalled, shouldFallBackToThemeContribution, nativeInstallInvoker,
+  stripHtmlFromMarkdown,
 } from "../src/extensions-page.js";
+import { renderMarkdown } from "../src/markdown-lite.js";
 
 const item = {
   id: "sample.tools",
@@ -257,4 +259,36 @@ test("native install propagates genuine errors and permits only manifest fallbac
       throw Error("Extension manifest is too large.");
     });
   await assert.rejects(cleanupFailed("extensions_install", {}), /manifest is too large/);
+});
+
+test("a registry README loses its HTML instead of showing it as source", () => {
+  const readme = [
+    '<p align="center">',
+    '<img src="logo.png" alt="Logo">',
+    "</p>",
+    "",
+    '<h1 align="center">Material Icon Theme</h1>',
+    "",
+    '<a href="https://example.org/x"><img src="b.svg" alt="Rating"></a>',
+    "",
+    "## Features",
+    "<br>",
+  ].join("\n");
+  const clean = stripHtmlFromMarkdown(readme);
+  assert.ok(!/[<>]/.test(clean), clean);
+  assert.match(clean, /Material Icon Theme/);
+  assert.match(clean, /## Features/);
+  // The logo and badge are dropped rather than printed as stray words.
+  assert.ok(!clean.includes("Logo"), clean);
+});
+
+test("a stripped README renders as markdown with no escaped tags", () => {
+  const html = renderMarkdown(stripHtmlFromMarkdown("<h2>Usage</h2>\n<b>bold</b> and `code`"));
+  assert.match(html, /<h2>Usage<\/h2>/);
+  assert.ok(!/&lt;|&gt;/.test(html), html);
+});
+
+test("markdown that was already clean is left alone", () => {
+  const source = "# Title\n\n- one\n- two\n";
+  assert.equal(stripHtmlFromMarkdown(source).trim(), source.trim());
 });

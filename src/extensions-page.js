@@ -153,30 +153,55 @@ const allowedMarkdownTags = new Set([
   "TABLE", "TBODY", "TD", "TH", "THEAD", "TR", "UL",
 ]);
 
+/**
+ * Registry READMEs are written for a web page, so they carry raw HTML around
+ * their headings and badges. The renderer above only speaks markdown, and a tag
+ * left in place would surface as its own source text, so tags are removed here
+ * first: links and images keep their readable part, everything else goes.
+ */
+export function stripHtmlFromMarkdown(source) {
+  return String(source ?? "")
+    // A link keeps its label. An image is dropped whole: a README's images are
+    // logos and badges whose alt text usually repeats the heading below them.
+    .replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, "$1")
+    .replace(/<img\b[^>]*>/gi, "")
+    // Line breaks and rules are the two tags with a markdown equivalent worth keeping.
+    .replace(/<br\s*\/?>/gi, "\n")
+    // A heading tag already states its level, so it becomes a markdown heading
+    // rather than a bare line break, which would flatten the document.
+    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, body) =>
+      "\n" + "#".repeat(Number(level)) + " " + body.trim() + "\n")
+    .replace(/<hr\s*\/?>/gi, "\n\n---\n\n")
+    .replace(/<\/?(p|div|h[1-6]|li|tr|table|thead|tbody|section|details|summary|picture|figure|center)\b[^>]*>/gi, "\n")
+    .replace(/<\/?[a-z][^>]*>/gi, "")
+    // Numeric entities the source may carry, since the renderer escapes its own.
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 function appendSafeMarkdown(target, source, renderMarkdown) {
-  // Hide literal opening brackets from the renderer, then restore them only as text.
-  let marker = "\uE000";
-  while (source.includes(marker)) marker += "\uE000";
-  const restore = (value) => value.replaceAll(marker, "<");
+  // Only the renderer's own output is parsed, so nothing from the registry is
+  // ever handed to the DOM as markup.
   const template = document.createElement("template");
-  template.innerHTML = renderMarkdown(source.replaceAll("<", marker));
+  template.innerHTML = renderMarkdown(stripHtmlFromMarkdown(source));
   function copy(parent, child) {
     if (child.nodeType === 3) {
-      parent.append(document.createTextNode(restore(child.textContent)));
+      parent.append(document.createTextNode(child.textContent));
       return;
     }
     if (child.nodeType !== 1) return;
     if (child.tagName === "IMG") {
-      parent.append(document.createTextNode(restore(child.getAttribute("alt") || "")));
+      parent.append(document.createTextNode(child.getAttribute("alt") || ""));
       return;
     }
     if (!allowedMarkdownTags.has(child.tagName)) {
-      parent.append(document.createTextNode(restore(child.textContent)));
+      parent.append(document.createTextNode(child.textContent));
       return;
     }
     let node = element(child.tagName.toLowerCase());
     if (child.tagName === "A") {
-      const href = safeLink(restore(child.getAttribute("href") || ""));
+      const href = safeLink(child.getAttribute("href") || "");
       node = href ? externalLink(href, "") : element("span");
     }
     for (const nested of child.childNodes) copy(node, nested);
