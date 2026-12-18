@@ -102,13 +102,8 @@ fn workspace_directory(app: &AppHandle, cwd: &str) -> Result<PathBuf, String> {
 
 fn find_node() -> PathBuf {
   let exe = if cfg!(windows) { "node.exe" } else { "node" };
-  if let Some(paths) = std::env::var_os("PATH") {
-    for dir in std::env::split_paths(&paths) {
-      let candidate = dir.join(exe);
-      if candidate.is_file() {
-        return candidate;
-      }
-    }
+  if let Some(found) = search_path(Path::new(exe)) {
+    return found;
   }
   #[cfg(windows)]
   {
@@ -155,10 +150,14 @@ fn resolve_program(app: &AppHandle, program: &str) -> Result<PathBuf, String> {
   Ok(search_path(&given).unwrap_or(given))
 }
 
-/// The first PATH entry that holds an existing file with this name.
+/// The first PATH entry that holds an existing file with this name, falling
+/// back to the per-user install folders a desktop launch leaves off PATH.
 fn search_path(name: &Path) -> Option<PathBuf> {
-  let paths = std::env::var_os("PATH")?;
-  std::env::split_paths(&paths)
+  let on_path = std::env::var_os("PATH")
+    .into_iter()
+    .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>());
+  on_path
+    .chain(extra_path_dirs())
     .map(|dir| dir.join(name))
     .find(|candidate| candidate.is_file())
 }
@@ -198,6 +197,25 @@ fn build_command(
 
 fn invalid(message: &str) -> io::Error {
   io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Folders a user's tools land in but that a desktop launch does not put on
+/// PATH. The tray and menu launchers start the app with a login-less
+/// environment, so a `rust-analyzer` that works in a terminal is invisible
+/// here; these are the usual per-user install roots, plus rustup's own.
+fn extra_path_dirs() -> Vec<PathBuf> {
+  let mut dirs = Vec::new();
+  if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).or_else(|| {
+    std::env::var_os("USERPROFILE").map(PathBuf::from)
+  }) {
+    for sub in [".cargo/bin", ".local/bin", ".bun/bin", ".deno/bin"] {
+      dirs.push(home.join(sub));
+    }
+  }
+  if let Some(cargo_home) = std::env::var_os("CARGO_HOME").map(PathBuf::from) {
+    dirs.push(cargo_home.join("bin"));
+  }
+  dirs
 }
 
 /// Reads one `Content-Length` framed message, or `None` at end of stream.
@@ -472,6 +490,21 @@ mod tests {
     let found = search_path(Path::new("sh")).expect("sh should resolve on PATH");
     assert!(found.is_absolute());
     assert!(search_path(Path::new("definitely-not-a-real-program-xyz")).is_none());
+  }
+
+  // A desktop launch starts the app with a login-less environment, so PATH does
+  // not carry the per-user tool folders. rust-analyzer lives in ~/.cargo/bin,
+  // and without this fallback it is reported missing even though a terminal
+  // finds it.
+  #[test]
+  fn user_tool_folders_are_searched_when_path_is_bare() {
+    let dirs = extra_path_dirs();
+    let joined: Vec<String> = dirs.iter().map(|d| d.to_string_lossy().to_string()).collect();
+    assert!(
+      joined.iter().any(|d| d.ends_with(".cargo/bin")),
+      "the rustup bin folder must be searchable: {joined:?}"
+    );
+    assert!(joined.iter().any(|d| d.ends_with(".local/bin")));
   }
 
   #[test]
