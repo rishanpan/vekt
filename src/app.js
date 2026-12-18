@@ -16,7 +16,8 @@ import {
   deleteIconTheme,
 } from "./contributions.js";
 import { extensionKind } from "./marketplace.js";
-import { createAiSettings } from "./settings-ai.js";
+import { createFim } from "./fim-client.js";
+import { createAiSettings, createFimSettings, fimLabel } from "./settings-ai.js";
 import { serverIds, serverLabel, languageName } from "./lsp-roots.js";
 const $ = (s) => document.querySelector(s),
   el = (tag, cls, text) => {
@@ -46,7 +47,10 @@ const defaults = {
   tabSize: 4,
   editorTheme: "",
   formatOnSave: false,
-  // Off by default: ghost text only appears once a key is saved and it is switched on.
+  "fim.enabled": false,
+  "fim.model": "qwen2.5-coder-1.5b",
+  "fim.editor": true,
+  "fim.terminal": true,
   "ai.inline.enabled": false,
   "ai.inline.model": "",
   "ai.inline.debounceMs": 350,
@@ -130,6 +134,12 @@ const settingsSave = () => {
     localStorage.setItem("vekt.settings", JSON.stringify(settings));
   } catch {}
 };
+if (settings["fim.enabled"]) settings["ai.inline.enabled"] = false;
+const fim = native ? createFim({
+  settings, save: settingsSave, invoke,
+  listen: async (...args) => (await import("@tauri-apps/api/event")).listen(...args),
+}) : null;
+let disposeFimSettings;
 function notify(msg) {
   const t = $("#toast");
   t.textContent = String(msg);
@@ -744,6 +754,7 @@ async function openWorkspace(path, { restore = false } = {}) {
   ++openGeneration;
   try {
     await Promise.allSettled([...pendingSaves.values()]);
+    fim?.clear();
     await terminalBridge?.stop();
     terminalBridge = undefined;
     await languageClients?.stopAll();
@@ -801,7 +812,7 @@ async function ensureEditor() {
   if (!editorInit)
     editorInit = (async () => {
       const api = await import("./editor.js");
-      const instance = api.create($("#editor-host"), settings);
+      const instance = api.create($("#editor-host"), settings, fim);
       instance.onDidChangeCursorPosition(
         (e) => ($("#cursor").textContent = `Ln ${e.position.lineNumber}, Col ${e.position.column}`),
       );
@@ -940,15 +951,18 @@ async function handleDrop(paths) {
 /** Ghost text starts only when a key exists and the setting is on; it is off by default. */
 async function applyInlineCompletion() {
   if (!native) return;
-  const want = settings["ai.inline.enabled"] === true;
+  const want = settings["ai.inline.enabled"] === true && !settings["fim.enabled"];
   if (!want) {
-    await inlineGhost?.stop();
+    inlineGhost?.dispose();
     inlineGhost = null;
     inlineKeyPresent = false;
     return;
   }
+  await ensureEditor();
+  if (settings["fim.enabled"] || !settings["ai.inline.enabled"]) return;
   if (!inlineGhost) {
     const { createGhostText } = await import("./ai/completion.js");
+    if (inlineGhost || settings["fim.enabled"] || !settings["ai.inline.enabled"]) return;
     inlineGhost = createGhostText({
       monaco: editorAPI.monaco,
       invoke,
@@ -963,6 +977,7 @@ async function applyInlineCompletion() {
     inlineGhost.register();
   }
   inlineKeyPresent = await invoke("ai_status", { name: "openrouter" }).then((s) => !!s?.present, () => false);
+  if (!inlineGhost || settings["fim.enabled"]) return;
   await inlineGhost.update(true);
   if (!inlineKeyPresent) notify("Inline completion needs a saved OpenRouter key");
 }
@@ -1007,6 +1022,7 @@ function showExtensionDetail(item) {
 function hideSettings() {
   if (!settingsOpen) return;
   settingsOpen = false;
+  disposeFimSettings?.();
   $("#settings-page").hidden = true;
   activity();
 }
@@ -1064,6 +1080,20 @@ function addAiSettings(add, toggle) {
     ]);
     return;
   }
+  const cloud = toggle("OpenRouter inline completion", settings["ai.inline.enabled"], async (value) => {
+    settings["ai.inline.enabled"] = value;
+    settingsSave();
+    await applyInlineCompletion();
+  });
+  const local = createFimSettings({
+    el, fim, settings, askConfirm, cloud: cloud.querySelector("input"), applyInlineCompletion,
+  });
+  disposeFimSettings = local.dispose;
+  add("AI / Autocomplete", [[
+    "Local Ghost Completion",
+    "Use local fill-in-the-middle (FIM) suggestions for code and shell commands. No API key required.",
+    local.root,
+  ]]);
   let picks = null;
   const panel = createAiSettings({
     el,
@@ -1100,13 +1130,9 @@ function addAiSettings(add, toggle) {
       })(),
     ],
     [
-      "Inline Completion",
-      "Suggest the next line as grey text after you stop typing. Tab accepts, Escape dismisses.",
-      toggle("Inline completion", settings["ai.inline.enabled"], async (v) => {
-        settings["ai.inline.enabled"] = v;
-        settingsSave();
-        await applyInlineCompletion();
-      }),
+      "OpenRouter Inline Completion",
+      "Cloud suggestions for the editor. Turn off local completion to use this option.",
+      cloud,
     ],
   ]);
   panel.start().then((status) => {
@@ -1116,6 +1142,7 @@ function addAiSettings(add, toggle) {
   });
 }
 function showSettings() {
+  disposeFimSettings?.();
   hideExtensionDetail();
   settingsOpen = true;
   activity();
@@ -1167,7 +1194,8 @@ function showSettings() {
       details.append(el("strong", "", name), el("p", "", description));
       row.append(details, control);
       section.append(row);
-      control.querySelector("select")?.setAttribute("aria-label", name);
+      const dropdown = control.querySelector("select");
+      if (dropdown && !dropdown.id) dropdown.setAttribute("aria-label", name);
     }
     groups.append(section);
   };
@@ -1332,7 +1360,7 @@ function showSettings() {
       el("span", "setting-value", "Manual"),
     ],
   ]);
-  const about = el("p", "settings-about", "VEKT 0.2.2");
+  const about = el("p", "settings-about", "VEKT 0.3.0");
   groups.append(about);
   page.append(head, wrap);
   const empty = el("p", "settings-empty", "No settings match your search.");
@@ -1419,6 +1447,7 @@ async function setupNative() {
         extensionBridge?.stop(),
         agentClient?.stop(),
         terminalBridge?.stop(),
+        fim?.dispose(),
       ]);
       await win.destroy();
     } catch (e) {
@@ -1826,7 +1855,7 @@ async function split() {
   splitPath = active;
   if (native) {
     await ensureEditor();
-    splitEditor = editorAPI.create($("#split-host"), settings);
+    splitEditor = editorAPI.create($("#split-host"), settings, fim);
     splitEditor.setModel(f.model);
     wireEditorMenu(splitEditor);
     if (settings.editorTheme) editorAPI.monaco.editor.setTheme(settings.editorTheme);
@@ -2211,7 +2240,7 @@ async function newTerminal(profile = shellProfile()) {
   try {
     if (!terminalBridge) {
       const mod = await import("./terminal.js");
-      terminalBridge = mod.createTerminalBridge(invoke);
+      terminalBridge = mod.createTerminalBridge(invoke, fim, root);
       terminalBridge.allowProfiles(shellProfiles.map((p) => p.id));
     }
     await terminalBridge.create("workspace", $("#terminal-host"), profile);
@@ -2771,7 +2800,7 @@ async function ensureAgent() {
       });
       $("#editor-group").after(agentPanel.root);
       document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && agentPanel?.visible) agentPanel.hide();
+        if (!event.defaultPrevented && event.key === "Escape" && agentPanel?.visible) agentPanel.hide();
       });
     }
     agentClient = createAgentClient({
@@ -3119,7 +3148,7 @@ resize("#panel-resize", "y", "--panel-height", 120, 650, (e) => innerHeight - 22
 window.addEventListener(
   "keydown",
   (e) => {
-    if ($("#palette").open) return;
+    if ($("#palette").open || document.querySelector("dialog[open]")) return;
     if (
       e.key === "F2" &&
       selectedTree &&
@@ -3179,6 +3208,24 @@ window.addEventListener("beforeunload", (e) => {
 });
 async function init() {
   hydrateIcons();
+  if (fim) {
+    const pill = $("#fim-status");
+    pill.hidden = false;
+    pill.onclick = () => {
+      showSettings();
+      const section = $("#fim-settings").closest(".settings-group");
+      const links = [...document.querySelectorAll(".settings-link")];
+      links.find((link) => link.textContent === "AI / Autocomplete")?.click();
+      section.scrollIntoView({ block: "start" });
+      $("#fim-enabled").focus({ preventScroll: true });
+    };
+    fim.subscribe((state) => {
+      pill.textContent = "FIM: " + fimLabel(state, true);
+      pill.classList.toggle("ready", state.ready && !state.error);
+      pill.title = state.error || "Local ghost completion · Open settings";
+    });
+    void fim.init();
+  }
   setupMenu();
   setTheme(settings.theme, { preserveEditor: true });
   activity();

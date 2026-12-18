@@ -1,6 +1,7 @@
 mod agent;
 mod ai;
 mod exthost;
+mod fim;
 mod extensions;
 mod lsp;
 mod secrets;
@@ -457,6 +458,7 @@ async fn db_rows(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(fim::FimState::default())
         .manage(lsp::LspState::default())
         .manage(exthost::ExtHostState::default())
         .manage(agent::AgentState::default())
@@ -506,6 +508,15 @@ pub fn run() {
             git_diff,
             db_tables,
             db_rows,
+            fim::fim_status,
+            fim::fim_download_runtime,
+            fim::fim_download_model,
+            fim::fim_cancel_download,
+            fim::fim_delete_model,
+            fim::fim_start,
+            fim::fim_stop,
+            fim::fim_complete,
+            fim::fim_cancel_completion,
             terminal::terminal_shells,
             terminal::terminal_start,
             terminal::terminal_write,
@@ -517,6 +528,7 @@ pub fn run() {
         .expect("VEKT runtime failed")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                fim::shutdown(&app.state::<fim::FimState>());
                 let state = app.state::<lsp::LspState>();
                 lsp::stop_all_servers(&state);
             }

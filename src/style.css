@@ -2227,3 +2227,65 @@ input::placeholder {
 .title-actions #title-codemonkey.active:hover {
   background: color-mix(in srgb, var(--accent) 26%, var(--chrome));
 }
+
+.status #fim-status {
+  border-radius: 9px;
+  height: 18px;
+  margin: 0 4px;
+  padding: 0 8px;
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  color: var(--fg);
+}
+.status #fim-status:hover { background: var(--selected); }
+.status #fim-status.ready, .fim-state.ready { color: var(--accent); }
+.fim-settings {
+  display: grid;
+  gap: 9px;
+  max-width: 540px;
+  font-size: 12px;
+}
+.fim-settings > label[for] { color: var(--bright); font-weight: 600; }
+.fim-targets, .fim-picker, .fim-actions, .fim-transfer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+.fim-targets { margin-left: 22px; gap: 18px; }
+.fim-targets .setting-check { flex: 0 0 auto; }
+.fim-settings .setting-check:has(input:disabled) { color: var(--muted); }
+.fim-picker select { flex: 1 1 244px; max-width: 330px; }
+.fim-state { white-space: nowrap; color: var(--fg); }
+.fim-help, .fim-info, .fim-error {
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.fim-help { max-width: 64ch; margin-bottom: 7px; color: var(--muted); }
+.fim-info, .fim-transfer { font-variant-numeric: tabular-nums; }
+.fim-info { color: var(--fg); }
+.fim-settings button { min-height: 29px; padding: 5px 10px; border-radius: 3px; }
+.fim-settings button:not(.primary) { border: 1px solid var(--line); }
+.fim-transfer progress {
+  accent-color: var(--accent);
+  height: 8px;
+  min-width: 85px;
+  flex: 1 1 110px;
+}
+.fim-error { color: var(--error, #ee9caf); }
+.fim-terminal-ghost {
+  position: absolute;
+  z-index: 4;
+  white-space: pre;
+  user-select: none;
+  pointer-events: none;
+  color: color-mix(in srgb, var(--fg) 66%, var(--panel));
+  font-variant-ligatures: none;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.xterm .xterm-screen.fim-showing .xterm-rows .xterm-cursor.xterm-cursor-block {
+  background-color: transparent !important;
+  box-shadow: inset 1px 0 var(--accent);
+}

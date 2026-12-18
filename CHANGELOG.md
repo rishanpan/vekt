@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+- Local ghost-text completion in the editor and the integrated terminal, powered by Qwen2.5-Coder running locally through llama.cpp: grey suggestions appear after you pause typing, Tab accepts and Escape dismisses
+- Qwen2.5-Coder 1.5B is the default model, with 3B as an option. Models are an opt-in download from Settings > AI / Autocomplete, where you can also cancel or delete them and turn editor and terminal completion on or off separately
+- A status bar pill shows the local completion state and opens its settings
+- Local completion and OpenRouter inline completion are mutually exclusive, so only one suggests at a time
+
 ## 0.2.3
 - Attach files to Codemonkey with the attach button, drag and drop, or by pasting an image: Markdown, PDF, CSV, PPTX, text, PNG, JPEG, SVG and other common files. Attachments show as removable chips, with thumbnails for images, above the prompt
 - Attachments are prepared to keep token use low: large documents are cleaned up and capped, big CSVs keep the header, row count and the first and last rows, SVGs are minified, and images up to 1600 px and 1.5 MB are sent untouched while larger images are resized at high quality

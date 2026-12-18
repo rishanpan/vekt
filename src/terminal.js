@@ -2,7 +2,9 @@
 // trash icon kills the selected process.
 import "@xterm/xterm/css/xterm.css";
 
-export function createTerminalBridge(ipc) {
+import { attachTerminalFim } from "./fim-terminal.js";
+
+export function createTerminalBridge(ipc, fim, cwd) {
   const sessions = new Map();
   const themeColors = () => {
     const css = getComputedStyle(document.documentElement);
@@ -42,6 +44,8 @@ export function createTerminalBridge(ipc) {
             if (payload.kind === "error")
               s.term.writeln("\r\n[Terminal: " + String(payload.data).slice(0, 240) + "]");
             else s.term.writeln("\r\n[Shell exited]");
+            s.ghost?.dispose();
+            s.ghost = null;
             s.running = false;
             s.exited = true;
           }
@@ -118,11 +122,20 @@ export function createTerminalBridge(ipc) {
     host.replaceChildren();
     term.open(host);
     attach(host);
-    term.onData((input) => {
+    const write = (input) => {
       if (!s.running) return;
       void ipc("terminal_write", { sessionId: id, data: input }).catch((error) =>
         s.term.writeln("\r\n[Input error: " + String(error) + "]"),
       );
+    };
+    if (fim) s.ghost = attachTerminalFim({
+      term, client: fim, shell: profile, cwd, write,
+      running: () => s.running && activeId === s.id,
+    });
+    term.onData((input) => {
+      if (!s.running) return;
+      s.ghost?.input(input);
+      write(input);
     });
     try {
       await ipc("terminal_start", {
@@ -137,6 +150,7 @@ export function createTerminalBridge(ipc) {
       );
     } catch (error) {
       sessions.delete(id);
+      s.ghost?.dispose();
       term.dispose();
       activeId = "";
       throw error;
@@ -168,6 +182,7 @@ export function createTerminalBridge(ipc) {
     }
   }
   function hide() {
+    active()?.ghost?.dismiss();
     disconnectObserver();
   } // leaves all shell processes alive
   async function terminate(id = activeId) {
@@ -175,6 +190,7 @@ export function createTerminalBridge(ipc) {
     if (!s) return;
     if (s.running) await ipc("terminal_stop", { sessionId: id });
     sessions.delete(id);
+    s.ghost?.dispose();
     s.term.dispose();
     disconnectObserver();
     if (activeId === id) activeId = [...sessions.keys()].at(-1) || "";

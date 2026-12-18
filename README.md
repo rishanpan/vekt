@@ -76,8 +76,8 @@ Vekt ships with 7 built-in themes: VEKT Dark (the default), Dark Classic, Darcul
 
 Grab the latest build from [Releases](https://github.com/rishanpan/vekt/releases/latest):
 
-- **Debian/Ubuntu**: `sudo apt install ./Vekt_0.2.2_amd64.deb`
-- **Windows 10/11**: run `Vekt_0.2.2_x64-setup.exe` from the Releases page (needs WebView2, which Windows 11 already includes)
+- **Debian/Ubuntu**: `sudo apt install ./Vekt_0.3.0_amd64.deb`
+- **Windows 10/11**: run `Vekt_0.3.0_x64-setup.exe` from the Releases page (needs WebView2, which Windows 11 already includes)
 
 Bundled language servers (Pyright, TypeScript/JavaScript, JSON/HTML/CSS) and the extension host need Node.js on your `PATH`. Rust IntelliSense uses `rust-analyzer` from your `PATH`. To use Codemonkey, add an OpenRouter API key in **Settings → AI** (stored in your OS keychain).
 

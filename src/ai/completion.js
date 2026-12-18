@@ -183,7 +183,7 @@ export function createGhostText({ monaco, invoke, settings, hasKey, onState, not
         }
       },
       handleItemDidShow() {},
-      freeInlineCompletions() {},
+      disposeInlineCompletions(list) { list.items.length = 0; },
     });
     return provider;
   }
@@ -192,6 +192,12 @@ export function createGhostText({ monaco, invoke, settings, hasKey, onState, not
     update,
     register,
     stop,
+    dispose() {
+      enabled = false;
+      stop();
+      provider?.dispose();
+      provider = null;
+    },
     isRunning: () => running,
     lastError: () => lastError,
   };

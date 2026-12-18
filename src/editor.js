@@ -1,5 +1,6 @@
 // Monaco worker setup.
 import * as monaco from "monaco-editor";
+import { registerFim } from "./fim-editor.js";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker.js?worker";
 import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker.js?worker";
 import CssWorker from "monaco-editor/esm/vs/language/css/css.worker.js?worker";
@@ -114,8 +115,10 @@ export async function enhanceLanguage(id) {
 export function setTheme(name) {
   monaco.editor.setTheme(themeId(name));
 }
-export function create(host, settings) {
-  return monaco.editor.create(host, {
+let fimEditors;
+export function create(host, settings, fim) {
+  const instance = monaco.editor.create(host, {
+    inlineSuggest: { enabled: true, suppressSuggestions: false },
     theme: themeId(settings.theme),
     automaticLayout: true,
     fontFamily: "'Cascadia Code','JetBrains Mono',Consolas,monospace",
@@ -141,6 +144,11 @@ export function create(host, settings) {
     padding: { top: 8 },
     scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
   });
+  if (fim) {
+    fimEditors ??= registerFim(monaco, fim);
+    fimEditors.attach(instance);
+  }
+  return instance;
 }
 export function modelUri(root, path, absolute) {
   let normal = (absolute || root).replace(/\\/g, "/");
