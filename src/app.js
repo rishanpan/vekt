@@ -284,17 +284,24 @@ const views = [
 ];
 function activity() {
   clear($("#activity"));
+  let gear = null;
   for (const [v, i] of views) {
     let b = ib(i, v, () => setView(v));
-    b.className =
-      ((v === "Settings" ? settingsOpen : !settingsOpen && view === v) ? "active " : "") +
-      (v === "Settings" ? "bottom" : "");
+    const on = v === "Settings" ? settingsOpen : !settingsOpen && view === v;
+    b.className = on ? "active" : "";
+    // The gear is appended last so the foot block ends with it, as in VS Code.
+    if (v === "Settings") {
+      b.className = "bottom" + (on ? " active" : "");
+      gear = b;
+      continue;
+    }
     $("#activity").append(b);
   }
   // The assistant is a panel, not a side view, so it sits apart from the views.
   const agent = ib("codemonkey", "Codemonkey (Ctrl+Shift+K)", () => toggleAgent().catch(fail));
   agent.className = "agent-toggle" + (agentPanel?.visible ? " active" : "");
   $("#activity").append(agent);
+  if (gear) $("#activity").append(gear);
 }
 function showSide() {
   $("#sidebar").hidden = false;

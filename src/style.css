@@ -196,8 +196,8 @@ input::placeholder {
   background: var(--accent);
   border-radius: 2px;
 }
-/* The assistant button and the gear form one foot block, so the free space
-   collects above them instead of splitting between them. */
+/* The assistant button and the gear form one foot block: the free space collects
+   above the block, and the gear closes it at the very bottom of the bar. */
 #activity .agent-toggle {
   margin-top: auto;
 }
@@ -205,9 +205,9 @@ input::placeholder {
 #activity .bottom {
   margin-top: 0;
 }
-/* With no assistant button present the gear still has to reach the foot. */
-#activity > .bottom:first-child {
-  margin-top: auto;
+/* The gear is the last child, so it must never stretch to absorb the gap. */
+#activity > .bottom:last-child {
+  flex: 0 0 auto;
 }
 #sidebar {
   width: var(--sidebar-width);
