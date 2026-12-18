@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex, MutexGuard, Weak},
     thread,
 };
@@ -186,12 +186,15 @@ fn build_command(
   } else {
     Command::new(program)
   };
+  // stderr is piped, not discarded. A server that refuses to start says so
+  // there and nowhere else, so a missing component or a bad argument used to
+  // look exactly like a server that starts and then never answers.
   command
     .args(args)
     .current_dir(cwd)
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    .stderr(Stdio::piped());
   #[cfg(windows)]
   {
     use std::os::windows::process::CommandExt;
@@ -276,7 +279,7 @@ fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
 fn spawn(
   mut command: Command,
   generation: &str,
-) -> Result<(Arc<Server>, ChildStdout), String> {
+) -> Result<(Arc<Server>, ChildStdout, Option<ChildStderr>), String> {
   let mut child = command.spawn().map_err(|e| {
     if e.kind() == io::ErrorKind::NotFound {
       "Language server not found".to_string()
@@ -284,8 +287,8 @@ fn spawn(
       format!("Cannot start language server: {e}")
     }
   })?;
-  let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
-    (Some(s), Some(o)) => (s, o),
+  let (stdin, stdout, stderr) = match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+    (Some(s), Some(o), stderr) => (s, o, stderr),
     _ => {
       let _ = child.kill();
       let _ = child.wait();
@@ -299,6 +302,7 @@ fn spawn(
       stdin: Mutex::new(stdin),
     }),
     stdout,
+    stderr,
   ))
 }
 
@@ -398,8 +402,39 @@ pub async fn lsp_start(
   if let Some(previous) = state.servers.remove(&lang) {
     previous.terminate();
   }
-  let (server, stdout) = spawn(command, &generation)?;
+  let (server, stdout, stderr) = spawn(command, &generation)?;
   state.servers.insert(lang.clone(), server);
+  // The server's own complaints reach the page instead of a null sink, so a
+  // missing rust-analyzer component or a rejected argument shows up as a
+  // reason in the status bar rather than as a server that never answers.
+  if let Some(mut stderr) = stderr {
+    let complain = app.clone();
+    let complain_lang = lang.clone();
+    let complain_generation = generation.clone();
+    let _ = thread::Builder::new()
+      .name(format!("lsp-{lang}-stderr"))
+      .spawn(move || {
+        let mut line = String::new();
+        let mut reader = BufReader::new(&mut stderr);
+        while let Ok(read) = reader.read_line(&mut line) {
+          if read == 0 {
+            break;
+          }
+          let text = line.trim();
+          if !text.is_empty() {
+            let _ = complain.emit(
+              "vekt-lsp-exit",
+              json!({
+                "lang": complain_lang,
+                "generation": complain_generation,
+                "reason": text.chars().take(200).collect::<String>()
+              }),
+            );
+          }
+          line.clear();
+        }
+      });
+  }
   let weak = Arc::downgrade(&registry);
   let spawned = thread::Builder::new()
     .name(format!("lsp-{lang}"))

@@ -554,19 +554,32 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
           clientInfo: { name: "VEKT", version: "0.2.0" },
         });
         if (ticket !== epoch) throw Error("Language server start cancelled");
-        await notify("initialized", {});
+        // `initialized` is what makes a server read anything after the handshake.
+        // A rust-analyzer that never receives it answers `initialize` and then
+        // ignores every later frame, which is indistinguishable from a server
+        // that hangs. A failed notify is therefore a start failure, not noise.
+        try {
+          await notify("initialized", {});
+        } catch (error) {
+          throw Error(`The language server did not accept the handshake: ${error?.message || error}`);
+        }
         register(init?.capabilities || {});
-        report("ready");
+        // Files opened while the server was still starting were never sent, so
+        // they go out now. This is awaited: a server that is up but has no idea
+        // which files exist answers nothing, and that must not look like success.
         for (const entry of [...open.values()]) {
-          notify("textDocument/didOpen", {
+          await notify("textDocument/didOpen", {
             textDocument: {
               uri: entry.key,
               languageId: languageId,
               version: entry.model.getVersionId(),
               text: entry.model.getValue(),
             },
-          }).catch(() => {});
+          });
         }
+        // Ready means the server has the handshake and the open files, not just
+        // that a process exists.
+        report("ready");
         return live;
       })().finally(() => {
         if (ticket === epoch) starting = null;
