@@ -2,8 +2,20 @@ import { randomUUID } from "node:crypto";
 import { validateToolCall, createAssistantMessageEventStream } from "@mariozechner/pi-ai";
 import { rejectedCapability, requestFor } from "./capabilities.js";
 
-const marker = /<\/?[|｜]DSML[|｜](?:>?\s*(?:function_calls|invoke|parameter)\b[^<>]*>|>)|<\|(?:tool_calls?|tool_call_begin|tool_call_end|tool_calls_begin|tool_calls_end)\|>/gi;
-const normalizeMarkers = (text) => text.replace(/<([/]?)[|｜]DSML[|｜]>?\s*(function_calls|invoke|parameter)/g, "<$1$2");
+// Two marker dialects reach us: `<|DSML|name ...>` on its own tag and
+// `<|DSML| name ...>` where the marker opens the tag. An opening marker may also
+// carry a word of its own, as in `<|DSML| calls>`, which opens and closes a
+// wrapper. Everything is rewritten to plain tags in one pass before parsing.
+const normalizeMarkers = (text) =>
+  String(text).replace(
+    /<([/]?)[|｜]DSML[|｜]\s*(?:(function_calls|invoke|parameter)\b[^<>]*|([A-Za-z_]\w*)\s*>?)/gi,
+    (whole, close, tag, word) => {
+      if (tag) return "<" + close + whole.slice(whole.indexOf(tag));
+      // The bare word is a tag name of its own, so its closing ">" stays.
+      return "<" + close + word + (/[>]$/.test(whole) ? ">" : "");
+    },
+  );
+const marker = /<\/?[|｜]DSML[|｜][^<>]*>|<\|(?:tool_calls?|tool_call_begin|tool_call_end|tool_calls_begin|tool_calls_end)\|>/gi;
 const object = (value) => value && typeof value === "object" && !Array.isArray(value);
 const safeObject = (value) => !object(value) && !Array.isArray(value) || Object.entries(value).every(([key, item]) =>
   !["__proto__", "prototype", "constructor"].includes(key) && safeObject(item));
@@ -26,10 +38,18 @@ function jsonCall(text, explicit = false) {
 
 function dsmlCalls(text) {
   const normalized = normalizeMarkers(text);
-  const wrapper = /^<function_calls>\s*([\s\S]*?)\s*<\/function_calls>$/.exec(normalized);
-  if (!wrapper) return null;
+  // The marker form arrives either wrapped in <function_calls> or bare, with
+  // the wrapper tag carrying a stray word after it, so both shapes are read.
+  // The close tag is not always the last thing in the message, so the body is
+  // taken from the first opening tag to the last closing one.
+  const wrapper = /<function_calls>\s*([\s\S]*?)\s*<\/function_calls>/.exec(normalized);
+  // A bare word after the marker names the wrapper, as in `<|DSML| calls>`, and
+  // leaves a matching close tag of its own, so both are read as a wrapper.
+  const bare = /<([A-Za-z_]\w*)>\s*([\s\S]*?)\s*<\/\1>/.exec(normalized);
+  const inner = (wrapper ? wrapper[1] : bare ? bare[2] : "").trim();
+  if (!inner) return null;
   const calls = [];
-  let rest = wrapper[1].trim();
+  let rest = inner;
   while (rest) {
     const invoke = /^<invoke name="([\w.-]+)">\s*([\s\S]*?)\s*<\/invoke>\s*/.exec(rest);
     if (!invoke) return null;
@@ -72,7 +92,7 @@ export function parseRawToolCalls(text, tools, validate = validateToolCall) {
   const fenced = /^(```|~~~)(tool_call|json)\s*\n([\s\S]*?)\n\1\s*$/.exec(clean);
   if (wrapped) candidates = [jsonCall(wrapped[1], true)];
   else if (fenced) candidates = [jsonCall(fenced[3], fenced[2] === "tool_call")];
-  else if (/^<[|｜]DSML[|｜]/.test(clean)) candidates = dsmlCalls(clean) || [];
+  else if (/<[|｜]DSML[|｜]/.test(clean)) candidates = dsmlCalls(clean) || [];
   else candidates = [jsonCall(clean)];
   if (!candidates.length || candidates.some((call) => !call)) return [];
   try {

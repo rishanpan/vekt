@@ -49,6 +49,20 @@ test("raw protocol envelopes, explicit JSON and DSML become actual tool calls", 
   }
 });
 
+test("the marker form DeepSeek leaks as text still runs the tool", () => {
+  // Seen in the packaged app: the wrapper tag carries a word of its own and a
+  // space can sit between the marker and the tag name.
+  const forms = [
+    '<|DSML| calls> <|DSML| invoke name="read"> <|DSML| parameter name="path" string="true">a.txt</|DSML| parameter> </|DSML| invoke> </|DSML| calls>',
+    '<｜DSML｜function_calls><｜DSML｜invoke name="read"><｜DSML｜parameter name="path" string="true">a.txt</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜function_calls>',
+  ];
+  for (const text of forms) {
+    const message = adaptMessage(assistant(text), tools);
+    assert.equal(message.stopReason, "toolUse");
+    assert.equal(message.content[0].name, "read");
+    assert.equal(message.content[0].arguments.path, "a.txt");
+  }
+});
 test("normal prose, code, ambiguous JSON, missing fields and unknown tools cannot execute", () => {
   const examples = [
     "Example: " + envelope, '```js\nconst x = "<|DSML|>";\n```',
@@ -107,7 +121,9 @@ test("compaction, bounded output and paging", () => {
 test("Markdown tables, TeX, highlighting, links and malicious text", () => {
   const text = "# Title\n\n- One\n- Two\n\n| A | B |\n| --- | --- |\n| $x$ | `$y$` |\n\n\\(z^2\\)\n\n\\[x+y\\]\n\n$$x^2$$\n\n```js\nconst a = '<img onerror=alert(1)>';\n```\n\n[bad](javascript:alert(1)) <script>alert(1)</script>";
   const html = renderMarkdown(text);
-  for (const expected of ["<h1>", "<ul>", "<table>", "katex-display", "<code>$y$</code>", "hljs-keyword", 'class="md-copy"'])
+  // Syntax colours are painted into the page after this pass, so the fence is
+  // checked for its language here and its colouring in the renderer tests.
+  for (const expected of ["<h1>", "<ul>", "<table>", "katex-display", "<code>$y$</code>", 'data-lang="js"'])
     assert.ok(html.includes(expected), expected);
   assert.ok(html.includes("&lt;img"));
   assert.ok(!html.includes("<script>"));
