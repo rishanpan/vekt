@@ -31,7 +31,12 @@ fn keychain_ready(name: &str) -> Result<(), String> {
 
   let unavailable = |_| KEYCHAIN_UNAVAILABLE.to_string();
   let service = SecretService::connect(EncryptionType::Dh).map_err(unavailable)?;
-  let collection = service.get_default_collection().map_err(unavailable)?;
+  // A desktop may expose one collection without the `default` alias, so either
+  // lookup is accepted here; the write below picks the same one.
+  let collection = service
+    .get_default_collection()
+    .or_else(|_| service.get_any_collection())
+    .map_err(unavailable)?;
   if collection.is_locked().map_err(unavailable)? {
     return Err(KEYCHAIN_UNAVAILABLE.to_string());
   }
@@ -48,6 +53,122 @@ fn keychain_ready(_name: &str) -> Result<(), String> {
   Ok(())
 }
 
+/// True when the keyring crate can reach the store through the `default` alias.
+#[cfg(target_os = "linux")]
+fn has_default_alias() -> bool {
+  use dbus_secret_service::{EncryptionType, SecretService};
+  match SecretService::connect(EncryptionType::Dh) {
+    Ok(service) => service.get_default_collection().is_ok(),
+    Err(_) => false,
+  }
+}
+
+/// A small direct client for desktops the keyring crate cannot reach, because
+/// they expose one collection with no alias. Same store, same attributes.
+#[cfg(target_os = "linux")]
+mod direct {
+  use super::KEYCHAIN_UNAVAILABLE;
+  use dbus_secret_service::{EncryptionType, SecretService};
+  use std::collections::HashMap;
+
+
+  fn open(service: &SecretService) -> Result<(), String> {
+    let collection = service
+      .get_default_collection()
+      .or_else(|_| service.get_any_collection())
+      .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?;
+    if collection
+      .is_locked()
+      .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?
+    {
+      return Err(KEYCHAIN_UNAVAILABLE.to_string());
+    }
+    Ok(())
+  }
+
+  fn connect() -> Result<SecretService, String> {
+    let service = SecretService::connect(EncryptionType::Dh)
+      .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?;
+    open(&service)?;
+    Ok(service)
+  }
+
+  fn attributes(name: &str) -> HashMap<String, String> {
+    HashMap::from([
+      ("service".to_string(), "vekt".to_string()),
+      ("username".to_string(), name.to_string()),
+    ])
+  }
+
+  pub fn set(name: &str, value: &str) -> Result<(), String> {
+    let service = connect()?;
+    let collection = service
+      .get_default_collection()
+      .or_else(|_| service.get_any_collection())
+      .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?;
+    let attributes = attributes(name);
+    let borrowed: HashMap<&str, &str> = attributes
+      .iter()
+      .map(|(key, value)| (key.as_str(), value.as_str()))
+      .collect();
+    collection
+      .create_item(
+        &format!("vekt: {name}"),
+        borrowed,
+        value.as_bytes(),
+        true,
+        "text/plain",
+      )
+      .map(|_| ())
+      .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())
+  }
+
+  pub fn get(name: &str) -> Result<Option<String>, String> {
+    let service = connect()?;
+    let collection = service
+      .get_default_collection()
+      .or_else(|_| service.get_any_collection())
+      .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?;
+    let attributes = attributes(name);
+    let borrowed: HashMap<&str, &str> = attributes
+      .iter()
+      .map(|(key, value)| (key.as_str(), value.as_str()))
+      .collect();
+    let mut found = collection
+      .search_items(borrowed)
+      .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?;
+    match found.pop() {
+      None => Ok(None),
+      Some(item) => item
+        .get_secret()
+        .map(|bytes| Some(String::from_utf8_lossy(&bytes).to_string()))
+        .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string()),
+    }
+  }
+
+  pub fn delete(name: &str) -> Result<(), String> {
+    let service = connect()?;
+    let collection = service
+      .get_default_collection()
+      .or_else(|_| service.get_any_collection())
+      .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?;
+    let attributes = attributes(name);
+    let borrowed: HashMap<&str, &str> = attributes
+      .iter()
+      .map(|(key, value)| (key.as_str(), value.as_str()))
+      .collect();
+    let mut found = collection
+      .search_items(borrowed)
+      .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?;
+    match found.pop() {
+      None => Ok(()),
+      Some(item) => item
+        .delete()
+        .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string()),
+    }
+  }
+}
+
 fn entry(name: &str) -> Result<Entry, String> {
   if !valid_name(name) {
     return Err("That key name is not allowed.".to_string());
@@ -62,9 +183,11 @@ pub async fn secrets_set(name: String, value: String) -> Result<(), String> {
     return Err("The key is empty.".to_string());
   }
   tauri::async_runtime::spawn_blocking(move || {
-    entry(&name)?
-      .set_password(value.trim())
-      .map_err(map_error)
+    #[cfg(target_os = "linux")]
+    if !has_default_alias() {
+      return direct::set(&name, value.trim());
+    }
+    entry(&name)?.set_password(value.trim()).map_err(map_error)
   })
   .await
   .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?
@@ -74,6 +197,10 @@ pub async fn secrets_set(name: String, value: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn secrets_get(name: String) -> Result<String, String> {
   tauri::async_runtime::spawn_blocking(move || {
+    #[cfg(target_os = "linux")]
+    if !has_default_alias() {
+      return Ok(direct::get(&name)?.unwrap_or_default());
+    }
     match entry(&name)?.get_password() {
       Ok(value) => Ok(value),
       Err(Error::NoEntry) => Ok(String::new()),
@@ -87,6 +214,10 @@ pub async fn secrets_get(name: String) -> Result<String, String> {
 #[tauri::command]
 pub async fn secrets_delete(name: String) -> Result<(), String> {
   tauri::async_runtime::spawn_blocking(move || {
+    #[cfg(target_os = "linux")]
+    if !has_default_alias() {
+      return direct::delete(&name);
+    }
     match entry(&name)?.delete_credential() {
       Ok(()) | Err(Error::NoEntry) => Ok(()),
       Err(error) => Err(map_error(error)),
@@ -98,33 +229,16 @@ pub async fn secrets_delete(name: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn secrets_present(name: String) -> Result<bool, String> {
-  tauri::async_runtime::spawn_blocking(move || {
-    match entry(&name)?.get_password() {
-      Ok(_) => Ok(true),
-      Err(Error::NoEntry) => Ok(false),
-      Err(error) => Err(map_error(error)),
-    }
-  })
-  .await
-  .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?
+  Ok(!secrets_get(name).await?.is_empty())
 }
 
 /// Last four characters of a stored key, so the settings page can show which
 /// key is in the keychain without reading it back into the page.
 #[tauri::command]
 pub async fn secrets_hint(name: String) -> Result<String, String> {
-  tauri::async_runtime::spawn_blocking(move || {
-    match entry(&name)?.get_password() {
-      Ok(value) => {
-        let tail: String = value.chars().rev().take(4).collect();
-        Ok(tail.chars().rev().collect())
-      }
-      Err(Error::NoEntry) => Ok(String::new()),
-      Err(error) => Err(map_error(error)),
-    }
-  })
-  .await
-  .map_err(|_| KEYCHAIN_UNAVAILABLE.to_string())?
+  let value = secrets_get(name).await?;
+  let tail: String = value.chars().rev().take(4).collect();
+  Ok(tail.chars().rev().collect())
 }
 
 #[cfg(test)]
