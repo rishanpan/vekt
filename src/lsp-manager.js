@@ -114,7 +114,11 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
     const waited = new Map();
     const open = new Map();
     const extra = [];
-    let sequence = Date.now();
+    // JSON-RPC ids start at 1 and count up. They used to start at Date.now(),
+    // which is about 1.8e12: rust-analyzer reads an id into an i32 and drops
+    // any message whose id does not fit, without an error on stdout, so every
+    // request waited for its timeout while the server itself looked healthy.
+    let sequence = 0;
     let generation = "";
     let serverRoot = "";
     let live = null;
@@ -502,7 +506,7 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
       const ticket = ++epoch;
       starting = (async () => {
         if (!root) throw Error("Open a folder first");
-        generation = `lsp-${languageId}-${++sequence}`;
+        generation = `lsp-${languageId}-${Date.now().toString(36)}-${ticket}`;
         report("starting");
         const incoming = await listen("vekt-lsp", (event) => {
           if (event.payload?.lang === languageId && event.payload?.generation === generation)
