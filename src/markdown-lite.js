@@ -169,6 +169,38 @@ export function renderDiff(source) {
   ).join("\n");
 }
 
+/**
+ * Kept for callers that render a diff on its own. It shares the escaping and the
+ * class names of renderDiff, but also tracks the old and new line numbers so a
+ * caller can label a gutter.
+ */
+export function diffHtml(text) {
+  let oldLine = 1;
+  let newLine = 1;
+  return String(text).split("\n").map((line) => {
+    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (header) {
+      oldLine = Number(header[1]);
+      newLine = Number(header[2]);
+    }
+    let kind = "context";
+    let old = "";
+    let next = "";
+    if (header || /^(?:diff --git|index |--- |\+\+\+ |\\ No newline)/.test(line)) kind = "meta";
+    else if (line.startsWith("+")) {
+      kind = "add";
+      next = newLine++;
+    } else if (line.startsWith("-")) {
+      kind = "del";
+      old = oldLine++;
+    } else {
+      old = oldLine++;
+      next = newLine++;
+    }
+    return `<span class="md-diff-${kind}" data-old="${old}" data-new="${next}">${escapeHtml(line)}</span>`;
+  }).join("\n");
+}
+
 const languageOf = (info) => {
   const name = String(info || "").trim().split(/\s+/)[0];
   return /^[a-z0-9+#_.-]{1,24}$/i.test(name) ? name : "";
