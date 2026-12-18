@@ -305,7 +305,7 @@ export function renderExtensionsPage(host, options) {
   host.append(root);
   let tab = initialQuery.trim() ? "Search" : "Installed";
   let query = initialQuery, offset = 0, selected = null, section = "README";
-  let controller, timer, observer, disposed = false;
+  let controller, timer, observer, actionControl, disposed = false;
   let iconUrls = [];
 
   function cancel() {
@@ -319,6 +319,7 @@ export function renderExtensionsPage(host, options) {
     if (disposed) return;
     disposed = true;
     cancel();
+    actionControl?.abort();
     observer?.disconnect();
     signal?.removeEventListener("abort", dispose);
   }
@@ -334,6 +335,15 @@ export function renderExtensionsPage(host, options) {
     cancel();
     controller = new AbortController();
     return controller.signal;
+  }
+
+  // Rendering cancels its own fetches, which is correct: the data belongs to the
+  // view it was loaded for. A user action is not view data. An install that is
+  // still downloading must survive a repaint of the list it was started from,
+  // so actions carry a signal that only disposal aborts.
+  function actionSignal() {
+    if (!actionControl || actionControl.signal.aborted) actionControl = new AbortController();
+    return actionControl.signal;
   }
 
   function active(s) {
@@ -383,15 +393,17 @@ export function renderExtensionsPage(host, options) {
   }
 
   function runAction(button, label, action, s) {
-    if (!active(s)) return;
+    if (disposed || !root.isConnected) return;
     button.disabled = true;
     button.textContent = label;
     Promise.resolve().then(() => action()).then(() => {
       if (!disposed && root.isConnected) render();
     }).catch((error) => {
-      if (!active(s)) return;
+      // A repaint is not a reason to hide a failure: the user asked for this
+      // action and it did not happen, so it must be reported either way.
+      if (disposed || error?.name === "AbortError") return;
       onError(error);
-      render();
+      if (root.isConnected) render();
     });
   }
 
@@ -443,11 +455,12 @@ export function renderExtensionsPage(host, options) {
       return group;
     }
     const add = control("Install", () => {
+      const live = actionSignal();
       runAction(add, "Installing…", async () => {
-        const file = await downloadContribution(item, { signal: s, fetcher });
-        s.throwIfAborted();
+        const file = await downloadContribution(item, { signal: live, fetcher });
+        live.throwIfAborted();
         await install(file, item);
-      }, s);
+      }, live);
     });
     group.append(add);
     return group;
