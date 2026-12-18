@@ -100,7 +100,17 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
     providers.set(languageId, list);
     const words = {
       triggerCharacters: ["."],
-      provideCompletionItems: (model, pos) => ({ suggestions: wordSuggestions(languageId, model, pos) }),
+      // Served by the editor once a server is running, so it must not answer
+      // then. It was registered first and unconditionally, and Monaco merges
+      // every provider's items: against a loaded rust-analyzer this returned
+      // four entries labelled "word" that took the popup, while the server's
+      // 263 real items were never shown. The list stays for a language with no
+      // server, which is what it was always for.
+      provideCompletionItems: (model, pos) => {
+        const client = clients.get(languageId);
+        if (client?.ready()) return { suggestions: [] };
+        return { suggestions: wordSuggestions(languageId, model, pos) };
+      },
     };
     // Feature providers are added by the client once a server reports its
     // capabilities; this first entry always exists so the language is known.
@@ -178,6 +188,11 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
     function publish(params) {
       const entry = open.get(params.uri);
       if (!entry || entry.model.isDisposed?.()) return;
+      // First diagnostics for a file mean the server has loaded enough of the
+      // project to analyse it. Until then a completion request is answered
+      // with nothing, so this is what "the server is ready for this file" means.
+      if (entry.analysed) entry.analysed();
+
       if (params.version != null && params.version !== entry.model.getVersionId()) return;
       m.editor.setModelMarkers(
         entry.model,
@@ -217,7 +232,8 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
     async function attach(model) {
       const key = model.uri.toString();
       if (open.has(key)) return;
-      const entry = { key, model, listener: null, timer: null };
+      const entry = { key, model, listener: null, timer: null, analysed: null, waitAnalyse: null };
+      entry.waitAnalyse = new Promise((resolve) => { entry.analysed = resolve; });
       open.set(key, entry);
       rememberWords(model);
       notify("textDocument/didOpen", {
@@ -258,6 +274,21 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
       clearTimeout(entry.timer);
       entry.timer = null;
       return change(entry).catch(() => {});
+    }
+
+    // A server that has not analysed the file yet answers an empty completion,
+    // and the page then shows its own word list, so the user sees a working
+    // editor full of words that are not the server's results. Waiting for the
+    // first analysis is the difference between no suggestions and real ones:
+    // measured against rust-analyzer, the same request returned 0 items
+    // immediately after the handshake and 263 once the crate had loaded.
+    async function analysed(model, wait) {
+      const entry = open.get(model.uri.toString());
+      if (!entry?.waitAnalyse) return;
+      await Promise.race([
+        entry.waitAnalyse,
+        new Promise((resolve) => setTimeout(resolve, wait)),
+      ]);
     }
 
     async function call(model, pos, method, extra = {}) {
@@ -341,6 +372,9 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
           m.languages.registerCompletionItemProvider(languageId, {
             triggerCharacters: trigger,
             async provideCompletionItems(model, pos) {
+              // Bounded: a server that never reports diagnostics must not leave
+              // the popup waiting, and the word list still covers that case.
+              await analysed(model, 8000);
               const res = await call(model, pos, "textDocument/completion", { context: { triggerKind: 1 } });
               const word = model.getWordUntilPosition(pos);
               const fallback = {
@@ -653,6 +687,10 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
         await client.start(projectRoot(languageId, model, base));
       } catch (error) {
         status(languageId, client.server.label, error.message || "not running");
+        // The file still has to be tracked without a server: remembering its
+        // words is what keeps completion useful when none can start, and
+        // returning here left that list empty exactly in the case it exists for.
+        rememberWords(model);
         return;
       }
     }
