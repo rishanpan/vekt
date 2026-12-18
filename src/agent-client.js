@@ -1,4 +1,5 @@
-import { decode, drainLines, maxLineBytes } from "./agent-wire.js";
+import { prepareTurn } from "./agent-attachments.js";
+import { decode, drainLines, maxLineBytes, maxPromptBytes, validAttachments } from "./agent-wire.js";
 
 const turnOnly = new Set([
   "text_delta", "thinking_delta", "tool_start", "tool_update", "tool_end",
@@ -225,6 +226,9 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
         if (message.capabilities) modelCapabilities.set(model, message.capabilities);
         notify();
         break;
+      case "notice":
+        append({ role: "note", text: message.text });
+        break;
       case "undo_done":
         append({
           role: "note",
@@ -315,29 +319,39 @@ export function createAgentClient({ invoke, listen, workspace, onChange, watchdo
     return c.ready;
   }
 
-  async function prompt(text) {
+  async function prompt(text, files = []) {
     const clean = String(text || "").trim();
-    if (!clean) return;
+    if (!clean && !files.length) return false;
     if (active) {
       append({ role: "note", text: "Codemonkey is still answering the last message" });
-      return;
+      return false;
     }
+    const attachments = files.length ? prepareTurn(files) : undefined;
+    if (attachments && !validAttachments(attachments)) throw new Error("Check attachment names, sizes and formats.");
+    const command = { type: "prompt", text: clean, turnId: "t" + ++turnSequence, mode, effort, supportedParameters };
+    if (attachments) command.attachments = attachments;
+    if (new TextEncoder().encode(JSON.stringify(command)).length > maxPromptBytes)
+      throw new Error("Message too large. Send fewer files or shorten your prompt.");
     let settle;
     const settled = new Promise((resolve) => { settle = resolve; });
-    const turn = { id: "t" + ++turnSequence, settle };
+    const turn = { id: command.turnId, settle };
     active = turn;
     client.status = "Generating response";
-    append({ role: "user", text: clean });
+    const user = { role: "user", text: clean };
+    if (attachments) user.attachments = files.map(({ name, size, type, thumbnail }) =>
+      ({ name, size, type, thumbnail }));
+    append(user);
     armWatchdog();
-    if (!(await Promise.race([start(), settled.then(() => false)])) || active !== turn) return;
+    if (!(await Promise.race([start(), settled.then(() => false)])) || active !== turn) return false;
     const sent = await Promise.race([
-      send({ type: "prompt", text: clean, turnId: turn.id, mode, effort, supportedParameters }),
+      send(command),
       settled.then(() => false),
     ]);
     if (!sent && active === turn) {
       finish();
       append({ role: "error", text: "Could not send the Codemonkey prompt." });
     }
+    return sent;
   }
 
   async function abort() {

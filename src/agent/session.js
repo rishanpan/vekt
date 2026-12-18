@@ -1,3 +1,4 @@
+import { attachmentPrompt } from "../agent-wire.js";
 import {
   AuthStorage, ModelRegistry, SessionManager, SettingsManager,
   DefaultResourceLoader, createAgentSession,
@@ -45,7 +46,8 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
   }
 
   function publishModel(type = "model_set") {
-    const capability = capabilities();
+    const resolved = resolveModel(registry, state.model);
+    const capability = { ...capabilities(resolved), vision: Boolean(resolved.input?.includes("image")) };
     emit({ type, model: state.model, capabilities: capability, effort: effortFor(efforts.get(state.model), capability) });
   }
 
@@ -181,7 +183,7 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
 
   async function prompt(text, options = {}) {
     const clean = String(text || "").trim();
-    if (!clean) throw new Error("Enter a message first.");
+    if (!clean && !options.attachments?.length) throw new Error("Enter a message first.");
     if (state.running) throw new Error("Codemonkey is still working.");
     state.running = true;
     state.cancelled = false;
@@ -212,9 +214,15 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
       publishModel();
       const available = capabilities(resolved).tools;
       if (!available) emit({ type: "text_delta", text: "File edits and commands are unavailable for this model.\n\n" });
-      let instruction = clean;
+      const prepared = attachmentPrompt(clean, options.attachments ?? [], resolved.input?.includes("image"));
+      if (prepared.skipped) emit({
+        type: "notice",
+        text: "Images skipped. Choose a model with image support to include them.",
+      });
+      let instruction = prepared.instruction;
       if (state.mode === "persistent" && available) instruction += "\n\nPersistent mode: continue plan, edit, test and fix without check-ins. End with TASK_COMPLETE or TASK_BLOCKED on its own line. Never claim an unverified result.";
-      await state.session.prompt(instruction);
+      if (prepared.images.length) await state.session.prompt(instruction, { images: prepared.images });
+      else await state.session.prompt(instruction);
       if (state.session.agent.state.errorMessage && !state.cancelled)
         state.failure ||= new Error(friendlyError(state.session.agent.state.errorMessage));
       // Pi performs the native tool-result loop. A bounded continuation is only

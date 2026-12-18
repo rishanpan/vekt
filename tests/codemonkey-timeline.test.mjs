@@ -87,7 +87,7 @@ test("the panel draws steps on a timeline and keeps approvals and review control
   const panel = read("src/agent-panel.js");
   assert.match(panel, /el\("div", "agent-timeline"\)/);
   assert.match(panel, /onRail\(stepRow\(message, reviews\.get\(message\.id\) \|\| null\)\)/);
-  assert.match(panel, /root\.append\(head, transcript, changesBar, composer\)/);
+  assert.match(panel, /root\.append\(head, transcript, changesBar, composer(, dropHint)?\)/);
   assert.match(panel, /client\?\.approve\(message\.approval\.toolCallId, "allow"\)/);
   assert.match(panel, /client\?\.acceptHunks\(review\.toolCallId\)/);
   assert.match(panel, /client\?\.rejectHunks\(review\.toolCallId\)/);

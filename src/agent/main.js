@@ -153,7 +153,10 @@ async function main() {
     const deadline = idleDeadline(turn);
     try {
       const outcome = await Promise.race([
-        agent.prompt(command.text, { mode: command.mode, effort: command.effort, supportedParameters: command.supportedParameters })
+        agent.prompt(command.text, {
+          mode: command.mode, effort: command.effort,
+          supportedParameters: command.supportedParameters, attachments: command.attachments,
+        })
           .then(() => "done"),
         deadline.expired,
       ]);

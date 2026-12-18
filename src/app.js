@@ -753,6 +753,7 @@ async function openWorkspace(path, { restore = false } = {}) {
     extensionCommands = [];
     await agentClient?.stop();
     agentClient = null;
+    agentPanel?.resetDraft();
     const next = await invoke("workspace_open", { path }); // commit native root before discarding tabs
     closeSplit();
     hideSettings();
@@ -1438,11 +1439,14 @@ async function setupNative() {
     .catch(fail);
   await getCurrentWebview().onDragDropEvent((e) => {
     const p = e.payload;
-    if (p.type === "enter" || p.type === "over") $("#drop-indicator").hidden = false;
-    else if (p.type === "leave") $("#drop-indicator").hidden = true;
-    else if (p.type === "drop") {
-      $("#drop-indicator").hidden = true;
-      handleDrop(p.paths).catch(fail);
+    const hovering = p.type === "enter" || p.type === "over";
+    const attach = agentPanel?.containsDrop(p.position);
+    agentPanel?.setDragging(hovering && attach);
+    $("#drop-indicator").hidden = hovering && !attach;
+    if (p.type === "drop") {
+      if (attach) {
+        if (!workspaceBusy && !restoring) agentPanel.addFiles(p.paths, readDroppedAttachment).catch(fail);
+      } else handleDrop(p.paths).catch(fail);
     }
   });
 }
@@ -2785,10 +2789,18 @@ async function ensureAgent() {
   return startingAgent;
 }
 let startingAgent = null;
-async function agentCommand(action, value) {
+// Register only native drop paths using the same scoped reader as the viewer.
+async function readDroppedAttachment(path) {
+  const [entry] = await invoke("external_open", { paths: [path] });
+  if (!entry?.key) throw new Error("Drop a readable file.");
+  const bytes = await invoke("file_bytes", { path: entry.key });
+  return new File([new Uint8Array(bytes)], path.split(/[\\/]/).pop());
+}
+
+async function agentCommand(action, value, attachments) {
   const client = await ensureAgent();
   if (!client) return;
-  if (action === "send") await client.prompt(value);
+  if (action === "send") return client.prompt(value, attachments);
   else if (action === "stop") await client.abort();
   else if (action === "undo") await client.undo();
   else if (action === "new-session") await client.newSession();

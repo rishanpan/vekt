@@ -14,6 +14,9 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
+// Match the NDJSON limits in agent-wire.js, including base64 expansion.
+const PROMPT_LIMIT: usize = 24 * 1024 * 1024;
+const COMMAND_LIMIT: usize = 8 * 1024 * 1024;
 const STDERR_LIMIT: usize = 8192;
 
 struct Agent {
@@ -289,7 +292,12 @@ pub fn agent_send(
     message: Value,
 ) -> Result<(), String> {
     let mut text = serde_json::to_string(&message).map_err(err)?;
-    if text.len() > 8 * 1024 * 1024 {
+    let limit = if message.get("type").and_then(Value::as_str) == Some("prompt") {
+        PROMPT_LIMIT
+    } else {
+        COMMAND_LIMIT
+    };
+    if text.len() > limit {
         return Err("Codemonkey command is too large".into());
     }
     text.push('\n');

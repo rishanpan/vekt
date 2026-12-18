@@ -3,7 +3,8 @@
 }
 
 .agent-panel .agent-head {
-  height: 48px;
+  box-sizing: border-box;
+  height: var(--workbench-header-height, 35px);
   padding: 0 10px 0 14px;
   gap: 8px;
   background: var(--chrome);
@@ -42,12 +43,14 @@
   appearance: none;
   width: 100%;
   max-width: none;
-  height: 30px;
+  box-sizing: border-box;
+  height: var(--workbench-header-height, 35px);
   margin: 0;
   padding: 0 25px 0 10px;
-  border: 1px solid var(--line);
+  border: solid transparent;
+  border-width: 4px 0 5px;
   border-radius: 999px;
-  background: var(--bg);
+  background: var(--bg) padding-box;
   color: var(--bright);
   font-size: 12px;
   font-weight: 500;
@@ -56,7 +59,7 @@
 }
 
 .agent-panel .agent-model:hover {
-  background: var(--hover);
+  background-color: var(--hover);
 }
 
 .agent-model-chevron {
@@ -84,8 +87,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 28px;
-  height: 28px;
+  height: var(--workbench-header-height, 35px);
+  border: solid transparent;
+  border-width: 4px 0 5px;
   padding: 0;
   border-radius: 6px;
   color: var(--muted);
@@ -93,7 +99,7 @@
 
 .agent-panel .agent-actions .agent-icon-button:hover {
   color: var(--bright);
-  background: var(--hover);
+  background: var(--hover) padding-box;
 }
 
 .agent-panel .agent-transcript {
@@ -196,7 +202,7 @@
 }
 
 .agent-panel .agent-diff {
-  inset: 48px 0 0;
+  inset: var(--workbench-header-height, 35px) 0 0;
   background: var(--bg);
 }
 
@@ -535,3 +541,144 @@
 .agent-changes-left, .agent-changes-right { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .agent-changes-label { white-space: nowrap; }
 .agent-panel .agent-changes-review { color: var(--accent, #6ea8fe); }
+
+.agent-panel .agent-header > :is(.agent-model-pill, .agent-actions) {
+  margin-bottom: -1px;
+}
+
+.agent-panel .agent-header :is(.agent-model, .agent-icon-button):focus-visible {
+  outline-offset: -3px;
+}
+
+.agent-panel .agent-attach,
+.agent-panel .agent-chip-remove {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: var(--fg);
+  border-radius: 6px;
+}
+
+.agent-panel .agent-attach {
+  width: 32px;
+  height: 32px;
+  margin-right: auto;
+  border-radius: 50%;
+}
+
+.agent-attach .ico {
+  width: 18px;
+  height: 18px;
+}
+
+.agent-panel :is(.agent-attach, .agent-chip-remove):hover {
+  background: var(--hover);
+  color: var(--bright);
+}
+
+.agent-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-composer .agent-attachments {
+  max-height: min(112px, 20vh);
+  overflow: auto;
+  padding: 2px 3px 4px;
+}
+
+.agent-attachment-status {
+  color: var(--fg);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  max-height: 4.5em;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 2px 6px;
+}
+
+.agent-attachment-status:empty,
+.agent-attachments:empty {
+  display: none;
+}
+
+.agent-chip {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(100%, 240px);
+  gap: 6px;
+  padding: 3px 4px 3px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--bright);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.agent-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-chip-icon,
+.agent-chip-size {
+  flex: none;
+  display: flex;
+  color: var(--fg);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-chip img {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.agent-chip-remove {
+  width: 24px;
+  height: 24px;
+}
+
+.agent-chip-remove .ico {
+  width: 14px;
+  height: 14px;
+}
+
+.agent-user .agent-chip {
+  padding: 4px 7px;
+  max-width: min(100%, 210px);
+}
+
+.agent-user .agent-chip img {
+  width: 18px;
+  height: 18px;
+}
+
+.agent-user .agent-attachments + p {
+  margin-top: 6px;
+}
+
+.agent-drop-hint {
+  position: absolute;
+  inset: 8px;
+  z-index: 20;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  color: var(--bright);
+  font-weight: 600;
+}

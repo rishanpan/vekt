@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+- Attach files to Codemonkey with the attach button, drag and drop, or by pasting an image: Markdown, PDF, CSV, PPTX, text, PNG, JPEG, SVG and other common files. Attachments show as removable chips, with thumbnails for images, above the prompt
+- Attachments are prepared to keep token use low: large documents are cleaned up and capped, big CSVs keep the header, row count and the first and last rows, SVGs are minified, and images up to 1600 px and 1.5 MB are sent untouched while larger images are resized at high quality
+- The Codemonkey header is now exactly as tall as the Explorer header and editor tab bar
+
 ## 0.2.2
 - Fixed Codemonkey not opening when no folder is open: clicking either Codemonkey button showed an error instead of the panel. The editor is now loaded first, so the panel opens and closes normally on the welcome screen too
 - Codemonkey shows its working steps as a Codex-style vertical timeline: file reads, searches, commands and thinking each get a compact single-line row with an icon on a thin rail, and edits show Edited <file> +N -M. Clicking a row expands the highlighted file, output or diff. Allow/Deny and Accept/Reject stay on the step

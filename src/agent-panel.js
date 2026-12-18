@@ -3,6 +3,8 @@ import { colorizeLoadedFence } from "./textmate.js";
 import { highlightFence } from "./code-highlight.js";
 import { toolBodyHtml, plainPreview, fileDiffHtml } from "./agent-tool-view.js";
 import { describeStep, changedFiles, stepIcons } from "./agent-timeline.js";
+import { prepareAttachment, prepareTurn } from "./agent-attachments.js";
+import { maxAttachments } from "./agent-wire.js";
 import markSource from "./codemonkey.svg?raw";
 
 /** The colour mark for the header and the empty state; the bar uses the glyph. */
@@ -29,7 +31,7 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   root.hidden = true;
   root.setAttribute("aria-label", "Codemonkey");
 
-  const head = el("div", "agent-head");
+  const head = el("div", "agent-head agent-header");
   const mark = el("span", "agent-mark");
   mark.innerHTML = markSvg();
   const title = el("span", "agent-title", "Codemonkey");
@@ -73,12 +75,156 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   const sendIcon = "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 19V5m-6 6 6-6 6 6\"/></svg>";
   const stopIcon = "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"7\" y=\"7\" width=\"10\" height=\"10\" rx=\"1\" fill=\"currentColor\" stroke=\"none\"/></svg>";
   const actionButton = iconButton("Send", sendIcon, "agent-composer-action");
-  buttons.append(actionButton);
-  composer.append(input, buttons);
+  const clip = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m20 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9.1-9.1a3.75 3.75 0 0 1 5.3 5.3l-9.1 9.1a2 2 0 0 1-2.8-2.8L14.4 6"/></svg>';
+  const attach = iconButton("Attach files", clip, "agent-attach");
+  const picker = el("input");
+  picker.type = "file";
+  picker.multiple = true;
+  picker.hidden = true;
+  const chips = el("div", "agent-attachments");
+  chips.setAttribute("aria-label", "Attached files");
+  chips.setAttribute("role", "group");
+  const feedback = el("div", "agent-attachment-status");
+  feedback.setAttribute("role", "status");
+  const imageWarning = el("div", "agent-attachment-status");
+  imageWarning.setAttribute("role", "status");
+  const dropHint = el("div", "agent-drop-hint", "Drop files to attach");
+  dropHint.hidden = true;
+  buttons.append(attach, actionButton);
+  composer.append(picker, chips, feedback, imageWarning, input, buttons);
+  let draft = [];
+  let generation = 0;
+  let preparing = 0;
+  let queue = Promise.resolve();
+
+  function chip(file, removable) {
+    const node = el("span", "agent-chip");
+    const size = file.size < 1024 ? file.size + " B" : file.size < 1048576
+      ? Math.ceil(file.size / 1024) + " KB" : (file.size / 1048576).toFixed(1) + " MB";
+    node.title = file.name + " · " + size;
+    if (file.thumbnail) {
+      const image = el("img");
+      image.alt = "";
+      image.src = file.thumbnail;
+      node.append(image);
+    } else {
+      const doc = el("span", "agent-chip-icon");
+      doc.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></svg>';
+      node.append(doc);
+    }
+    node.append(el("bdi", "agent-chip-name", file.name), el("span", "agent-chip-size", size));
+    if (removable) {
+      const remove = iconButton("Remove " + file.name, icon("x"), "agent-chip-remove");
+      remove.onclick = () => {
+        draft = draft.filter((item) => item !== file);
+        feedback.textContent = "";
+        renderDraft();
+        input.focus();
+      };
+      node.append(remove);
+    }
+    return node;
+  }
+
+  function renderDraft() {
+    chips.replaceChildren(...draft.map((file) => chip(file, true)));
+    updateComposer();
+  }
+
+  function resetDraft() {
+    generation++;
+    preparing = 0;
+    draft = [];
+    feedback.textContent = "";
+    input.value = "";
+    renderDraft();
+  }
+
+  function addFiles(items, read = (file) => file) {
+    const files = Array.from(items).slice(0, maxAttachments + 1);
+    const version = generation;
+    preparing++;
+    updateComposer();
+    queue = queue.catch(() => {}).then(async () => {
+      const errors = [];
+      for (const item of files) {
+        if (version !== generation) return;
+        if (draft.length >= maxAttachments) {
+          errors.push("Attach up to " + maxAttachments + " files.");
+          break;
+        }
+        const name = item.name || String(item).split(/[\\/]/).pop();
+        feedback.textContent = "Reading " + name + "…";
+        try {
+          const file = await read(item);
+          if (version !== generation) return;
+          const prepared = await prepareAttachment(file);
+          if (version !== generation) return;
+          prepareTurn([...draft, prepared]);
+          draft.push(prepared);
+          renderDraft();
+        } catch (error) {
+          errors.push(name + " — " + (error?.message || "Could not read this file."));
+        }
+      }
+      if (version === generation) {
+        feedback.textContent = errors.join("\n");
+        if (visible) input.focus();
+      }
+    }).finally(() => {
+      if (version === generation) {
+        preparing--;
+        updateComposer();
+      }
+    });
+    return queue;
+  }
+
+  function setDragging(value) {
+    dropHint.hidden = !value;
+  }
+
+  function containsDrop(position) {
+    if (!visible || !position) return false;
+    const rect = root.getBoundingClientRect();
+    const ratio = window.devicePixelRatio || 1;
+    const x = position.x / ratio;
+    const y = position.y / ratio;
+    return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+  }
+
+  attach.onclick = () => picker.click();
+  picker.onchange = () => {
+    addFiles(picker.files);
+    picker.value = "";
+  };
+  root.addEventListener("dragover", (event) => {
+    if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDragging(true);
+  });
+  root.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget?.nodeType || !root.contains(event.relatedTarget)) setDragging(false);
+  });
+  root.addEventListener("drop", (event) => {
+    setDragging(false);
+    if (!event.dataTransfer?.files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    addFiles(event.dataTransfer.files);
+  });
+  root.addEventListener("paste", (event) => {
+    const images = Array.from(event.clipboardData?.files || []).filter((file) =>
+      /^image\/(png|jpe?g|gif|webp)$/i.test(file.type));
+    if (!images.length) return;
+    event.preventDefault();
+    addFiles(images);
+  });
   const changesBar = el("div", "agent-changes");
   changesBar.hidden = true;
   changesBar.setAttribute("aria-live", "polite");
-  root.append(head, transcript, changesBar, composer);
+  root.append(head, transcript, changesBar, composer, dropHint);
 
   function updateComposer() {
     const label = running ? "Stop" : "Send";
@@ -88,7 +234,12 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
       actionButton.title = label;
     }
     actionButton.classList.toggle("is-running", running);
-    const disabled = !running && (submitting || !input.value.trim());
+    const skipImages = draft.some((file) => file.type === "image") &&
+      client?.capabilitiesFor?.(activeModel)?.vision === false;
+    const warning = skipImages ? "This model skips images. Select a vision model to include them." : "";
+    if (imageWarning.textContent !== warning) imageWarning.textContent = warning;
+    const hasFiles = draft.some((file) => file.type === "text" || !skipImages);
+    const disabled = !running && (submitting || preparing > 0 || (!input.value.trim() && !hasFiles));
     // Keep the action node mounted; an empty, disabled send returns focus to the draft.
     if (disabled && root.ownerDocument.activeElement === actionButton) input.focus();
     actionButton.disabled = disabled;
@@ -178,8 +329,14 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
       }
       rail = null;
       const row = el("div", "agent-message agent-" + message.role);
-      if (message.role === "user") row.append(el("p", "", message.text));
-      else if (message.role === "note") row.append(el("p", "agent-note", message.text));
+      if (message.role === "user") {
+        if (message.attachments?.length) {
+          const sent = el("div", "agent-attachments");
+          sent.append(...message.attachments.map((file) => chip(file, false)));
+          row.append(sent);
+        }
+        if (message.text) row.append(el("p", "", message.text));
+      } else if (message.role === "note") row.append(el("p", "agent-note", message.text));
       else if (message.role === "error") row.append(el("p", "agent-error", message.text));
       else {
         liveMessages.add(message.id);
@@ -480,12 +637,24 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
 
   async function submit() {
     const text = input.value.trim();
-    if (!text || running || submitting || client?.isRunning()) return;
+    if (actionButton.disabled || preparing || running || submitting || client?.isRunning()) return;
+    const version = generation;
+    const files = draft;
+    draft = [];
     submitting = true;
     input.value = "";
-    updateComposer();
+    feedback.textContent = "";
+    renderDraft();
     try {
-      await onCommand("send", text);
+      const sent = files.length ? await onCommand("send", text, files) : await onCommand("send", text);
+      if (sent === false) throw new Error("Message was not sent.");
+    } catch (error) {
+      if (version === generation) {
+        if (!input.value) input.value = text;
+        draft = [...files, ...draft];
+        feedback.textContent = error?.message || "Could not send this message.";
+        renderDraft();
+      }
     } finally {
       submitting = false;
       if (client) setRunning(client.isRunning());
@@ -507,17 +676,22 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     return submit().catch(() => {});
   };
   undoButton.onclick = () => onCommand("undo");
-  newButton.onclick = () => onCommand("new-session");
+  newButton.onclick = () => {
+    resetDraft();
+    return onCommand("new-session");
+  };
   closeButton.onclick = () => hide();
   modelSelect.onchange = () => {
     activeModel = modelSelect.value;
     updateModelTitle();
+    updateComposer();
     onCommand("model", activeModel);
   };
 
   function hide() {
     if (!visible) return;
     visible = false;
+    setDragging(false);
     root.hidden = true;
     diffHost.hidden = true;
     diffHost.replaceChildren();
@@ -528,11 +702,16 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
 
   return {
     root,
+    containsDrop,
+    setDragging,
+    addFiles,
+    resetDraft,
     setClient,
     setModels(list, current) {
       models = list;
       if (current) activeModel = current;
       setModels(list, activeModel);
+      updateComposer();
     },
     setRunning,
     show() {
