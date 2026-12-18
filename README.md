@@ -20,7 +20,7 @@ I wanted something that felt like VS Code when I'm editing, but that opens insta
 
 - **Monaco editor**: the same editing engine as VS Code, with multi-cursor, minimap, find/replace, split view, breadcrumbs and an outline
 - **Proper syntax highlighting** through TextMate grammars (Shiki), loaded lazily per language, plus SystemVerilog/Verilog and LaTeX
-- **Python IntelliSense** from a bundled Pyright language server: diagnostics, hover, go-to-definition and rename
+- **IntelliSense** for Python, TypeScript, JavaScript and JSON from bundled language servers: diagnostics, hover, go-to-definition and rename, plus Rust through rust-analyzer when it is on your PATH
 - **Integrated terminal**: real PTYs via `portable-pty`, several sessions at once, and they keep running when you hide the panel
 - **Run button / F5** runs the current file in a fresh terminal
 - **Quick open, command palette and workspace search** (Ctrl+P, Ctrl+Shift+P)
@@ -50,7 +50,7 @@ I measured both on the same machine with the same small Rust project open:
 
 <sub>Measured on my Linux test machine (Debian, Xvfb at 1440×900, software rendering, no GPU), fresh profiles, no extensions, 3 runs each. Window time is polled in 0.5 s steps, so treat it as a rough number. RSS totals count shared pages more than once for both apps. Numbers on a real desktop with a GPU will be different (likely lower for both), but the gap comes from the architecture, not the setup.</sub>
 
-To be fair about the trade-offs: VS Code has a huge extension ecosystem and remote development, and Vekt doesn't run VS Code extensions. If you mostly want a quick, good-looking editor with a terminal and Python support, Vekt is the lighter option.
+To be fair about the trade-offs: VS Code has a far larger extension ecosystem and remote development. Vekt runs themes, icon themes and extensions that contribute commands, completions and status items, and refuses the ones that need webviews or debug adapters. If you mostly want a quick, good-looking editor with a terminal and real language support, Vekt is the lighter option.
 
 ## Themes
 
