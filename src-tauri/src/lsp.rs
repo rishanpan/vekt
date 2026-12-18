@@ -537,7 +537,7 @@ mod tests {
   fn replacing_a_server_kills_the_one_it_replaces() {
     let mut command = Command::new("sleep");
     command.arg("30").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let (server, _stdout) = spawn(command, "lsp-rust-1").expect("sleep should start");
+    let (server, _stdout, _stderr) = spawn(command, "lsp-rust-1").expect("sleep should start");
     let child = server.child.lock().unwrap();
     let pid = child.id();
     drop(child);
