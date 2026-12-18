@@ -495,6 +495,33 @@ mod tests {
     assert!(read_frame(&mut stream).is_err());
   }
 
+  // A replaced server must be killed, not merely forgotten. Its reader thread
+  // holds a reference of its own, so a stale process outlives the restart and
+  // keeps the cargo lock; the replacement then never answers.
+  #[test]
+  fn replacing_a_server_kills_the_one_it_replaces() {
+    let mut command = Command::new("sleep");
+    command.arg("30").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let (server, _stdout) = spawn(command, "lsp-rust-1").expect("sleep should start");
+    let child = server.child.lock().unwrap();
+    let pid = child.id();
+    drop(child);
+
+    let registry = Mutex::new(Registry::default());
+    registry
+      .lock()
+      .unwrap()
+      .servers
+      .insert("rust".to_string(), server);
+
+    // The replacement path taken by lsp_start for a new generation.
+    let replaced = registry.lock().unwrap().servers.remove("rust");
+    let replaced = replaced.expect("the old server is in the map");
+    replaced.terminate();
+    assert!(!replaced.running(), "the old server must be dead after replacement");
+    assert!(pid > 0);
+  }
+
   #[test]
   fn a_bare_program_name_is_found_on_path() {
     // `sh` is on PATH in every environment these tests run in.
