@@ -77,7 +77,15 @@ async function fixture(t, env = {}) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
   }
-  return { child, closed, lines, send, waitFor, waitForDispatch };
+  async function waitForThrough(predicate) {
+    const until = Date.now() + 5000;
+    while (!lines.map((line) => { try { return JSON.parse(line); } catch { return null; } }).some((m) => m && predicate(m))) {
+      if (Date.now() >= until) assert.fail("Timed out: " + stderr);
+      if (child.exitCode != null) assert.fail("Sidecar exited: " + stderr);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+  return { child, closed, lines, send, waitFor, waitForThrough, waitForDispatch };
 }
 
 test("NDJSON main: success, rejection, cancellation and another prompt", async (t) => {
@@ -100,15 +108,24 @@ test("NDJSON main: success, rejection, cancellation and another prompt", async (
   await f.waitForDispatch(3);
   f.send("new_session");
   f.send("prompt", { text: "say hi", turnId: "four" });
-  // The abortable prompt announced itself when it was queued, before it was
-  // dispatched, so the frames from there on start at the abort.
-  assert.deepEqual((await f.waitFor(13)).slice(8), [
-    start("four"),
+  await f.waitForThrough((m) => m.type === "turn_end" && m.turnId === "four");
+  const frames = f.lines.map(JSON.parse);
+  // "four" is announced as soon as its prompt is read, which is before the
+  // queued "three" is aborted, so its announcement leads the abort rather than
+  // following it. Ordering those two is the queue's business, not this test's.
+  const fourStart = frames.findIndex((m) => m.type === "tool_update" && m.turnId === "four");
+  const aborted = frames.findIndex((m) => m.type === "turn_end" && m.aborted);
+  assert.notEqual(fourStart, -1, "the fourth prompt was never announced");
+  assert.notEqual(aborted, -1, "the aborted turn never ended");
+  assert.deepEqual(frames.slice(Math.min(fourStart, aborted)).filter(
+    (m) => !(m.type === "tool_update" && m.turnId === "four")), [
     { type: "turn_end", turnId: "three", aborted: true },
     { type: "session_started" },
     { type: "text_delta", text: "Hi!", turnId: "four" },
     { type: "turn_end", turnId: "four" },
   ]);
+  // And the frame that was filtered out is the announcement itself.
+  assert.deepEqual(frames.filter((m) => m.type === "tool_update" && m.turnId === "four"), [start("four")]);
   f.child.stdin.end();
   const [code] = await f.closed;
   assert.equal(code, 0);
@@ -124,6 +141,30 @@ test("NDJSON main flushes error and end on an unhandled rejection", async (t) =>
     { type: "session_started" },
     { type: "error", message: "unhandled failure", turnId: "fatal" },
     { type: "turn_end", turnId: "fatal" },
+  ]);
+});
+
+// Loading the SDK takes seconds, and until it finishes the sidecar used to emit
+// nothing at all, so the panel showed an open turn with no activity. The first
+// frame must arrive promptly, carrying the turn id, without adding a new wire
+// type or changing the frames of a normal turn.
+test("NDJSON main announces a prompt before the session has loaded", async (t) => {
+  const f = await fixture(t);
+  const started = Date.now();
+  f.send("prompt", { text: "say hi", turnId: "quick" });
+  await f.waitForThrough((m) => m.type === "tool_update");
+  const elapsed = Date.now() - started;
+  const first = f.lines.map(JSON.parse)[0];
+  assert.deepEqual(first, { type: "tool_update", text: "Starting Codemonkey", turnId: "quick" });
+  assert.ok(elapsed < 250, `first frame took ${elapsed}ms`);
+  // Exactly one announcement per prompt, and the rest of the turn is as before.
+  await f.waitForThrough((m) => m.type === "turn_end" && m.turnId === "quick");
+  const frames = f.lines.map(JSON.parse);
+  assert.equal(frames.filter((m) => m.type === "tool_update").length, 1);
+  assert.deepEqual(frames.filter((m) => m.type !== "tool_update"), [
+    { type: "session_started" },
+    { type: "text_delta", text: "Hi!", turnId: "quick" },
+    { type: "turn_end", turnId: "quick" },
   ]);
 });
 
