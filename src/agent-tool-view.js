@@ -139,3 +139,11 @@ export function plainPreview(args) {
     .join("\n");
   return text.slice(0, 160);
 }
+
+/** Highlighted diff between a file's text before and after a change. */
+export function fileDiffHtml(path, before, after) {
+  const language = languageForPath(path || "");
+  const rows = replacementRows(String(before ?? ""), String(after ?? ""));
+  const head = path ? '<div class="agent-tool-file">' + pathLine(path) + "</div>" : "";
+  return head + diffBlock(rows, language);
+}

@@ -1,7 +1,8 @@
 import { paintMarkdown, useSideBySide } from "./markdown-lite.js";
 import { colorizeLoadedFence } from "./textmate.js";
 import { highlightFence } from "./code-highlight.js";
-import { toolBodyHtml, plainPreview } from "./agent-tool-view.js";
+import { toolBodyHtml, plainPreview, fileDiffHtml } from "./agent-tool-view.js";
+import { describeStep, changedFiles, stepIcons } from "./agent-timeline.js";
 import markSource from "./codemonkey.svg?raw";
 
 /** The colour mark for the header and the empty state; the bar uses the glyph. */
@@ -17,6 +18,8 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   let running = false;
   let submitting = false;
   const renderedTokens = new Map();
+  // Which timeline steps are expanded, kept across repaints while streaming.
+  const expandedSteps = new Set();
   const turnBudgets = new Map();
   let transcript = null;
   let diffEditor = null;
@@ -72,7 +75,10 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   const actionButton = iconButton("Send", sendIcon, "agent-composer-action");
   buttons.append(actionButton);
   composer.append(input, buttons);
-  root.append(head, transcript, composer);
+  const changesBar = el("div", "agent-changes");
+  changesBar.hidden = true;
+  changesBar.setAttribute("aria-live", "polite");
+  root.append(head, transcript, changesBar, composer);
 
   function updateComposer() {
     const label = running ? "Stop" : "Send";
@@ -143,20 +149,36 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     const liveTurns = new Set();
     let turn = null;
     const running = Boolean(client?.isRunning());
+    // Proposed changes are folded into the edit step that produced them.
+    const reviews = new Map();
+    const toolIds = new Set(messages.filter((m) => m.role === "tool").map((m) => m.id));
+    for (const m of messages) if (m.role === "diff" && m.toolCallId != null && toolIds.has(m.toolCallId)) reviews.set(m.toolCallId, m);
+    let rail = null;
+    const onRail = (node) => {
+      if (!rail) {
+        rail = el("div", "agent-timeline");
+        transcript.append(rail);
+      }
+      rail.append(node);
+    };
     for (const message of messages) {
       if (message.role === "user") turn = message.id;
       if (message.role === "tool") {
-        transcript.append(toolCard(message));
+        onRail(stepRow(message, reviews.get(message.id) || null));
         continue;
       }
       if (message.role === "diff") {
-        transcript.append(diffCard(message));
+        if (message.toolCallId != null && toolIds.has(message.toolCallId)) continue;
+        onRail(stepRow(message, message));
         continue;
       }
-      const row = el("div", `agent-message agent-${message.role}`);
+      if (message.role === "thinking") {
+        if (String(message.text || "").trim()) onRail(stepRow(message, null));
+        continue;
+      }
+      rail = null;
+      const row = el("div", "agent-message agent-" + message.role);
       if (message.role === "user") row.append(el("p", "", message.text));
-      else if (message.role === "thinking")
-        row.append(el("p", "agent-thinking", message.text.slice(-400)));
       else if (message.role === "note") row.append(el("p", "agent-note", message.text));
       else if (message.role === "error") row.append(el("p", "agent-error", message.text));
       else {
@@ -173,9 +195,153 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
       }
       transcript.append(row);
     }
+    renderChangesBar(messages);
     for (const id of renderedTokens.keys()) if (!liveMessages.has(id)) renderedTokens.delete(id);
     for (const id of turnBudgets.keys()) if (!liveTurns.has(id)) turnBudgets.delete(id);
     transcript.scrollTop = transcript.scrollHeight;
+  }
+
+  const stepKey = (message) => String(message.role) + ":" + String(message.id ?? message.toolCallId ?? message.text ?? "");
+
+  /** One compact row on the timeline rail, with its details collapsed. */
+  function stepRow(message, review) {
+    const step = describeStep(message, review);
+    const key = stepKey(message);
+    const row = el("div", "agent-step agent-step-" + step.kind);
+    if (message.done) row.classList.add("done");
+    if (message.isError) row.classList.add("error");
+
+    const marker = el("span", "agent-step-marker");
+    marker.innerHTML = stepIcons[step.kind] || stepIcons.other;
+    row.append(marker);
+
+    const main = el("div", "agent-step-main");
+    const head = el("button", "agent-step-head");
+    head.type = "button";
+    if (step.verb) head.append(el("span", "agent-step-verb", step.verb));
+    const targetClass = step.kind === "edit" ? "agent-step-target agent-step-file" : step.kind === "command" || step.kind === "search" ? "agent-step-target agent-step-code" : "agent-step-target";
+    const target = el("span", targetClass, step.target);
+    if (step.detail) target.title = step.detail;
+    head.append(target);
+    if (step.kind === "edit" && (step.added != null || step.removed != null)) {
+      const stats = el("span", "agent-step-stats");
+      stats.append(el("span", "agent-step-added", "+" + (step.added ?? 0)), el("span", "agent-step-removed", "-" + (step.removed ?? 0)));
+      head.append(stats);
+    }
+    if (!message.done && message.role === "tool") head.append(el("span", "agent-step-running", ""));
+    const chevron = el("span", "agent-step-chevron");
+    chevron.innerHTML = icon("down");
+    if (step.expandable) head.append(chevron);
+    main.append(head);
+
+    const details = el("div", "agent-step-details");
+    const fill = () => {
+      if (details.childNodes.length) return;
+      if (message.role === "thinking") {
+        details.append(el("div", "agent-step-thinking", String(message.text || "").trim()));
+        return;
+      }
+      if (review?.files?.length && review.files.some((f) => typeof f.before === "string" || typeof f.after === "string")) {
+        for (const file of review.files) {
+          const view = el("div", "agent-tool-body");
+          view.innerHTML = fileDiffHtml(file.path, file.before, file.after);
+          details.append(view);
+        }
+        return;
+      }
+      if (message.role === "diff") return;
+      const body = toolBodyHtml(message);
+      if (body) {
+        const view = el("div", "agent-tool-body");
+        view.innerHTML = body;
+        details.append(view);
+      } else {
+        const preview = previewOf(message.args);
+        if (preview) details.append(el("pre", "agent-tool-preview", preview));
+      }
+      const outputShown = body && step.kind === "read";
+      if (message.output && !outputShown) details.append(el("pre", "agent-tool-output", message.output.slice(-4000)));
+      if (!details.childNodes.length) details.append(el("p", "agent-note", message.done ? "No output" : "Working…"));
+    };
+    const setOpen = (open) => {
+      if (open) {
+        expandedSteps.add(key);
+        fill();
+      } else expandedSteps.delete(key);
+      details.hidden = !open;
+      row.classList.toggle("open", open);
+      head.setAttribute("aria-expanded", String(open));
+    };
+    head.onclick = () => setOpen(details.hidden);
+    head.setAttribute("aria-expanded", "false");
+    details.hidden = true;
+    main.append(details);
+
+    // Approval and review controls stay visible without expanding the step.
+    if (message.approval) {
+      const approve = el("div", "agent-approve");
+      approve.append(el("span", "", message.approval.command ? "Run: " + message.approval.command : "Write files?"));
+      const allow = el("button", "primary", "Allow");
+      allow.type = "button";
+      allow.onclick = () => client?.approve(message.approval.toolCallId, "allow");
+      const deny = el("button", "", "Deny");
+      deny.type = "button";
+      deny.onclick = () => client?.approve(message.approval.toolCallId, "deny");
+      approve.append(allow, deny);
+      main.append(approve);
+    }
+    if (review && !review.automatic) {
+      const actions = el("div", "agent-step-review");
+      for (const file of review.files || []) {
+        const view = el("button", "", (review.files.length > 1 ? baseLabel(file.path) + ": " : "") + "View");
+        view.type = "button";
+        view.onclick = () => showDiff(file);
+        actions.append(view);
+      }
+      const accept = el("button", "", "Accept");
+      accept.type = "button";
+      accept.onclick = () => client?.acceptHunks(review.toolCallId);
+      const reject = el("button", "", "Reject");
+      reject.type = "button";
+      reject.onclick = () => client?.rejectHunks(review.toolCallId);
+      actions.append(accept, reject);
+      main.append(actions);
+    }
+    row.append(main);
+    if (expandedSteps.has(key)) setOpen(true);
+    return row;
+  }
+
+  const baseLabel = (path) => String(path || "").split(/[\\/]/).filter(Boolean).at(-1) || String(path || "");
+
+  /** "N files changed +X -Y" bar just above the prompt, with review actions. */
+  function renderChangesBar(messages) {
+    const summary = changedFiles(messages);
+    changesBar.replaceChildren();
+    changesBar.hidden = summary.count === 0;
+    if (!summary.count) return;
+    const label = el("span", "agent-changes-label", summary.count + (summary.count === 1 ? " file changed" : " files changed"));
+    const stats = el("span", "agent-step-stats");
+    stats.append(el("span", "agent-step-added", "+" + summary.added), el("span", "agent-step-removed", "-" + summary.removed));
+    const left = el("span", "agent-changes-left");
+    left.append(label, stats);
+    const right = el("span", "agent-changes-right");
+    const review = el("button", "agent-changes-review", summary.pending.length ? "Review all changes" : "View changes");
+    review.type = "button";
+    review.onclick = () => {
+      const first = summary.pending[0] || summary.files[0];
+      if (first) showDiff(first.file);
+    };
+    right.append(review);
+    if (summary.pending.length) {
+      const accept = el("button", "agent-changes-accept", "Accept all");
+      accept.type = "button";
+      accept.onclick = () => {
+        for (const id of new Set(summary.pending.map((f) => f.toolCallId))) client?.acceptHunks(id);
+      };
+      right.append(accept);
+    }
+    changesBar.append(left, right);
   }
 
   function toolCard(message) {

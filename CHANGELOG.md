@@ -2,6 +2,8 @@
 
 ## 0.2.2
 - Fixed Codemonkey not opening when no folder is open: clicking either Codemonkey button showed an error instead of the panel. The editor is now loaded first, so the panel opens and closes normally on the welcome screen too
+- Codemonkey shows its working steps as a Codex-style vertical timeline: file reads, searches, commands and thinking each get a compact single-line row with an icon on a thin rail, and edits show Edited <file> +N -M. Clicking a row expands the highlighted file, output or diff. Allow/Deny and Accept/Reject stay on the step
+- A bar above the Codemonkey prompt shows how many files changed with the total +N -M, plus buttons to view or review the changes and accept all pending ones
 
 ## 0.2.1
 - Added a Codemonkey button to the title bar, just left of the layout toggles, that opens and closes the panel like the activity bar button and stays in sync with it
