@@ -129,7 +129,13 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
     // any message whose id does not fit, without an error on stdout, so every
     // request waited for its timeout while the server itself looked healthy.
     let sequence = 0;
-    let generation = "";
+    // One generation per language for the life of the client, not per start.
+    // It used to include Date.now() and a ticket, so every start built a token
+    // the registry had never seen: the Rust idempotence check compared it with
+    // the running server's and could never match, so each attach killed the
+    // server and spawned another, and the reader of the superseded one had its
+    // frames dropped by the generation check below.
+    const generation = `lsp-${languageId}-${Math.random().toString(36).slice(2, 10)}`;
     let serverRoot = "";
     let live = null;
     let starting = null;
@@ -543,7 +549,6 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
         // file still gets a server rooted at the open folder.
         if (!root) root = uriOf("");
         if (!root) throw Error("Open a folder first");
-        generation = `lsp-${languageId}-${Date.now().toString(36)}-${ticket}`;
         report("starting");
         const incoming = await listen("vekt-lsp", (event) => {
           if (event.payload?.lang === languageId && event.payload?.generation === generation)

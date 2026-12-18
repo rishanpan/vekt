@@ -315,10 +315,13 @@ fn spawn(
 /// can never take its replacement out of the registry.
 fn remove_if_current(registry: &Mutex<Registry>, lang: &str, generation: &str) -> Option<Arc<Server>> {
   let mut registry = lock(registry);
+  // `is_none_or` fires when no server is registered, which made every call
+  // "stale" for a language that had already been removed: the reader loop of a
+  // dead generation could then drop a live replacement out of the registry.
   let stale = registry
     .servers
     .get(lang)
-    .is_none_or(|server| server.generation == generation);
+    .is_some_and(|server| server.generation == generation);
   if stale {
     registry.servers.remove(lang)
   } else {
@@ -527,6 +530,31 @@ mod tests {
     let first = read_frame(&mut stream).unwrap().unwrap();
     assert_eq!(first["id"], 1);
     assert!(read_frame(&mut stream).unwrap().is_none());
+  }
+
+  /// A reader loop that ends reports its own generation. If no server is
+  /// registered for the language any more, that is not the same as "the
+  /// registered server is mine": treating a missing entry as a match let a dead
+  /// generation remove its live replacement and stop every later frame.
+  #[test]
+  fn a_finished_generation_cannot_remove_another_servers_entry() {
+    let mut command = Command::new("sleep");
+    command.arg("30").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let (live, _out, _err) = spawn(command, "live").expect("sleep should start");
+    let registry = Mutex::new(Registry::default());
+    // What the reader loop of a *different*, finished generation now asks for.
+    // It must leave the live entry alone, not take it away.
+    registry
+      .lock()
+      .unwrap()
+      .servers
+      .insert("rust".to_string(), live);
+    let taken = remove_if_current(&registry, "rust", "finished");
+    assert!(
+      taken.is_none(),
+      "a finished generation took the live server out of the registry"
+    );
+    assert_eq!(registry.lock().unwrap().servers.len(), 1, "the live server must still be registered");
   }
 
   #[test]
