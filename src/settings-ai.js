@@ -83,8 +83,15 @@ export function createAiSettings({ el, invoke, fail, settings, settingsSave, not
     // models is not replaced while it is still being built.
     await Promise.resolve();
     onModels?.(models, modelsError);
+    renderModelsNow?.();
     return models;
   }
+
+  // The selects are built when the page is laid out, which is before the key
+  // has been read and the models fetched. Whoever owns the DOM supplies this
+  // hook so the already-built selects pick the list up when it arrives, instead
+  // of staying on the "Save a key" placeholder with no error in sight.
+  let renderModelsNow = null;
 
   function modelSelect(key) {
     const label = el("label");
@@ -188,6 +195,10 @@ export function createAiSettings({ el, invoke, fail, settings, settingsSave, not
   return {
     keyEditor,
     modelsEditor,
+    /** Lets the page ask for a rebuild whenever the model list changes. */
+    onModelsChanged(render) {
+      renderModelsNow = render;
+    },
     async start() {
       const s = el("div", "ai-key-status");
       // keyEditor() reads `status` before this resolves, so the node exists first.

@@ -1034,6 +1034,10 @@ function addAiSettings(add, toggle) {
     picks.replaceWith(next);
     picks = next;
   };
+  // The picks are laid out before the key is read, so the first render happens
+  // with no models. Rebuilding on the panel's signal replaces that placeholder
+  // with the real list once the fetch lands, and stays silent if it fails.
+  panel.onModelsChanged(renderModelPicks);
   const keyEditor = panel.keyEditor();
   add("AI", [
     [
