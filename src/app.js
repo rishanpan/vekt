@@ -560,8 +560,11 @@ async function renderSide() {
       if (f.dirty) r.append(el("span", "dirty"));
       open.body.append(r);
     }
+    // A workspace opened at the filesystem root has no last path segment, so
+    // the header falls back to the root itself instead of throwing.
+    const projectName = root.split(/[\\/]/).filter(Boolean).pop() || root;
     const project = explorerSection(
-      root.split(/[\\/]/).filter(Boolean).pop().toUpperCase(),
+      projectName.toUpperCase(),
       "workspace-tree",
       workspaceExpanded,
       (v) => {
