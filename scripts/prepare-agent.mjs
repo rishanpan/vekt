@@ -29,10 +29,15 @@ writeFileSync(
   pack + "package.json",
   JSON.stringify({ name: "vekt-agent-pack", private: true, dependencies: { "@mariozechner/pi-coding-agent": pinned } }),
 );
-execFileSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
-  cwd: pack,
-  stdio: "inherit",
-});
+// npm is npm.cmd on Windows, which execFile cannot start directly, so run npm's
+// own CLI script through node when it is known and fall back to a shell there.
+const npmArgs = ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"];
+const npmCli = process.env.npm_execpath;
+if (npmCli && existsSync(npmCli)) {
+  execFileSync(process.execPath, [npmCli, ...npmArgs], { cwd: pack, stdio: "inherit" });
+} else {
+  execFileSync("npm", npmArgs, { cwd: pack, stdio: "inherit", shell: process.platform === "win32" });
+}
 
 if (!existsSync(pack + "node_modules/@mariozechner/pi-coding-agent/package.json")) {
   throw Error("The agent core did not install into the resource pack");
