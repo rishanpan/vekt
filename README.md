@@ -42,7 +42,7 @@ VS Code is built on [Electron](https://code.visualstudio.com/docs/supporting/faq
 
 Measured on the same Linux machine with the same small Rust project open:
 
-| | **Vekt 0.2.0** | **VS Code 1.151.0** |
+| | **Vekt 0.2.1** | **VS Code 1.151.0** |
 |---|---|---|
 | Linux package (.deb, incl. bundled LSPs & agent) | **86.6 MiB** | 251 MiB |
 | Time to window | **≤ 0.5 s** | 1–3 s |
@@ -76,8 +76,8 @@ Vekt ships with 7 built-in themes: VEKT Dark (the default), Dark Classic, Darcul
 
 Grab the latest build from [Releases](https://github.com/rishanpan/vekt/releases/latest):
 
-- **Debian/Ubuntu**: `sudo apt install ./Vekt_0.2.0_amd64.deb`
-- **Windows 10/11**: build from source below or grab the NSIS installer when posted to Releases (needs WebView2, which Windows 11 already includes)
+- **Debian/Ubuntu**: `sudo apt install ./Vekt_0.2.1_amd64.deb`
+- **Windows 10/11**: run `Vekt_0.2.1_x64-setup.exe` from the Releases page (needs WebView2, which Windows 11 already includes)
 
 Bundled language servers (Pyright, TypeScript/JavaScript, JSON/HTML/CSS) and the extension host need Node.js on your `PATH`. Rust IntelliSense uses `rust-analyzer` from your `PATH`. To use Codemonkey, add an OpenRouter API key in **Settings → AI** (stored in your OS keychain).
 

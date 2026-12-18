@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+- Added a Codemonkey button to the title bar, just left of the layout toggles, that opens and closes the panel like the activity bar button and stays in sync with it
+- Extension details open as a full page in the editor area, with the Extensions list kept in the sidebar
+- Codemonkey's icon is drawn in full, and its tool boxes and generated code blocks are syntax highlighted
+- Windows NSIS installer (Vekt_0.2.1_x64-setup.exe) is published alongside the Debian package
+
 ## 0.2.0
 - IntelliSense for TypeScript, JavaScript, JSON, HTML and CSS alongside Python, each in its own bundled language server
 - Rust hover, completions and diagnostics via `rust-analyzer` when it is on your PATH, with a single stable server generation per language

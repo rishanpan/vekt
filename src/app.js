@@ -303,8 +303,9 @@ function activity() {
   }
   // The assistant is a panel, not a side view, so it sits apart from the views.
   const agent = ib("codemonkey", "Codemonkey (Ctrl+Shift+K)", () => toggleAgent().catch(fail));
-  agent.className = "agent-toggle" + (agentPanel?.visible ? " active" : "");
+  agent.className = "agent-toggle";
   $("#activity").append(agent);
+  syncCodemonkeyToggles();
   if (gear) $("#activity").append(gear);
 }
 function showSide() {
@@ -1330,7 +1331,7 @@ function showSettings() {
       el("span", "setting-value", "Manual"),
     ],
   ]);
-  const about = el("p", "settings-about", "VEKT 0.2.0");
+  const about = el("p", "settings-about", "VEKT 0.2.1");
   groups.append(about);
   page.append(head, wrap);
   const empty = el("p", "settings-empty", "No settings match your search.");
@@ -2788,10 +2789,23 @@ async function agentCommand(action, value) {
   else if (action === "stop") await client.abort();
   else if (action === "undo") await client.undo();
   else if (action === "new-session") await client.newSession();
+  // The panel's own close button and Escape hide it without going through
+  // toggleAgent, so the toggle buttons have to be told here.
+  else if (action === "closed") syncCodemonkeyToggles();
   else if (action === "model") {
     settings["ai.codemonkeyModel"] = value;
     settingsSave();
     await client.setModel(value);
+  }
+}
+// Both Codemonkey buttons (the title bar one and the activity bar one) show the
+// same state, so whichever way the panel opens or closes they update together.
+function syncCodemonkeyToggles() {
+  const open = !!agentPanel?.visible;
+  for (const b of [$("#title-codemonkey"), $("#activity .agent-toggle")]) {
+    if (!b) continue;
+    b.classList.toggle("active", open);
+    b.setAttribute("aria-pressed", String(open));
   }
 }
 async function toggleAgent() {
@@ -2801,6 +2815,7 @@ async function toggleAgent() {
     notify("Add an OpenRouter key in Settings > AI to use Codemonkey");
   agentPanel.toggle();
   activity();
+  syncCodemonkeyToggles();
   persistSession();
 }
 function toggleSide() {
@@ -2992,6 +3007,7 @@ bind("#run-active", runActive);
 bind("#nav-back", () => navigateHistory(-1));
 bind("#nav-forward", () => navigateHistory(1));
 bind("#quick", () => showPalette());
+bind("#title-codemonkey", () => toggleAgent());
 bind("#layout-left", toggleSide);
 bind("#layout-bottom", togglePanel);
 bind("#layout-right", toggleOutline);

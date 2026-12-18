@@ -2204,3 +2204,22 @@ input::placeholder {
   color: #fff;
   background: #c9453f;
 }
+
+/* Codemonkey in the title bar sits just left of the layout toggles, where
+   VS Code puts its AI button. The filled 64x64 glyph gets a touch more room
+   than the stroked layout icons so the monkey head reads at the same size. */
+.title-actions #title-codemonkey {
+  margin-right: 4px;
+}
+.title-actions #title-codemonkey .ico {
+  width: 17px;
+  height: 17px;
+}
+.title-actions #title-codemonkey.active {
+  color: var(--bright);
+  background: var(--selected, var(--hover));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.title-actions #title-codemonkey.active:hover {
+  background: color-mix(in srgb, var(--accent) 26%, var(--chrome));
+}
