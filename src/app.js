@@ -2985,10 +2985,16 @@ $("#import-file").onchange = async (e) => {
 /** A VSIX with code becomes a registered extension; a theme-only one is data. */
 async function installExtensionPackage(file) {
   const path = file.path;
-  if (!path) return false;
   const invokeNativeInstall = nativeInstallInvoker(invoke, contributions, removeContribution);
   try {
-    const info = await invokeNativeInstall("extensions_install", { vsixPath: path });
+    // A package downloaded from the registry only exists in memory, so the
+    // bytes go to the installer; a file the user picked is used in place.
+    const info = path
+      ? await invokeNativeInstall("extensions_install", { vsixPath: path })
+      : await invokeNativeInstall("extensions_install_bytes", {
+          fileName: file.name,
+          bytes: Array.from(new Uint8Array(await file.arrayBuffer())),
+        });
     if (info === null) return false;
     notify(`Installed ${info.displayName} ${info.version}`);
     const entry = await invoke("extensions_entry", { id: info.id });

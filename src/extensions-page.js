@@ -19,7 +19,8 @@ export function shouldFallBackToThemeContribution(message) {
 
 export function nativeInstallInvoker(invoke, legacy, removeContribution) {
   return async function invokeNativeInstall(command, args) {
-    if (command !== "extensions_install") throw Error("Unexpected native install command");
+    if (command !== "extensions_install" && command !== "extensions_install_bytes")
+      throw Error("Unexpected native install command");
     let info;
     try {
       info = await invoke(command, args);

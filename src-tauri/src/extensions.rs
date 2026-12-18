@@ -328,3 +328,50 @@ pub fn extensions_entry(app: AppHandle, id: String) -> Outcome<Value> {
     "manifest": manifest,
   }))
 }
+
+/// Installs a package the page downloaded into memory. A registry install
+/// never has a path on disk to hand over, so the bytes are staged next to the
+/// registry and unpacked from there.
+#[tauri::command]
+pub fn extensions_install_bytes(
+  app: AppHandle,
+  file_name: String,
+  bytes: Vec<u8>,
+) -> Outcome<Extension> {
+  if bytes.is_empty() {
+    return Err("The downloaded package is empty.".into());
+  }
+  if bytes.len() as u64 > MAX_PACKAGE_SIZE {
+    return Err("That package is larger than Vekt will install.".into());
+  }
+  let root = registry_root(&app)?;
+  let staging = root.join(format!(
+    ".download-{}-{}",
+    std::process::id(),
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+  ));
+  fs::create_dir(&staging).map_err(err)?;
+  let name = Path::new(&file_name)
+    .file_name()
+    .and_then(|n| n.to_str())
+    .filter(|n| !n.is_empty())
+    .unwrap_or("package.vsix");
+  let package = staging.join(name);
+  let written = fs::write(&package, &bytes).map_err(err).and_then(|_| {
+    let manifest = unpack(&package, &staging)?;
+    let id = extension_id(&manifest);
+    if scan(&root)?.iter().any(|entry| entry.id == id) {
+      return Err("Remove the installed copy of this extension first.".into());
+    }
+    let destination = root.join(folder_name(&manifest));
+    if destination.exists() {
+      return Err("That extension version is already installed.".into());
+    }
+    fs::rename(&staging, &destination).map_err(err)?;
+    Ok(info(manifest, true))
+  });
+  if written.is_err() {
+    let _ = fs::remove_dir_all(&staging);
+  }
+  written
+}

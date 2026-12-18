@@ -466,6 +466,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ai::ai_check_key,
             extensions::extensions_install,
+            extensions::extensions_install_bytes,
             extensions::extensions_uninstall,
             extensions::extensions_list,
             extensions::extensions_set_enabled,
