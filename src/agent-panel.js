@@ -1,7 +1,3 @@
-// The Codemonkey side panel: the transcript on one side, the composer on the
-// other, and a review step for every change the model proposes. Rendering is
-// batched in an animation frame, because a turn can produce hundreds of deltas
-// and the DOM does not need each one separately.
 import { paintMarkdown, useSideBySide } from "./markdown-lite.js";
 import { colorizeLoadedFence } from "./textmate.js";
 import markSource from "./codemonkey.svg?raw";
@@ -16,6 +12,8 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   let visible = false;
   let frame = 0;
   let activeModel = model;
+  let running = false;
+  let submitting = false;
   const renderedTokens = new Map();
   const turnBudgets = new Map();
   let transcript = null;
@@ -30,20 +28,29 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   const mark = el("span", "agent-mark");
   mark.innerHTML = markSvg();
   const title = el("span", "agent-title", "Codemonkey");
+  const modelPill = el("div", "agent-model-pill");
   const modelSelect = el("select", "agent-model");
   modelSelect.setAttribute("aria-label", "Model");
-  const spill = el("div", "agent-actions");
-  const undoButton = el("button", "", "Undo");
-  undoButton.type = "button";
-  undoButton.title = "Revert the last set of changes";
-  const newButton = el("button", "", "New session");
-  newButton.type = "button";
-  const closeButton = el("button", "agent-close");
-  closeButton.type = "button";
-  closeButton.innerHTML = icon("x");
-  closeButton.setAttribute("aria-label", "Close Codemonkey");
-  spill.append(undoButton, newButton, closeButton);
-  head.append(mark, title, modelSelect, spill);
+  const modelChevron = el("span", "agent-model-chevron");
+  modelChevron.innerHTML = icon("down");
+  modelPill.append(modelSelect, modelChevron);
+
+  function iconButton(label, markup, className = "agent-icon-button") {
+    const button = el("button", className);
+    button.type = "button";
+    button.innerHTML = markup;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    return button;
+  }
+
+  const undoIcon = "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3\"/></svg>";
+  const undoButton = iconButton("Undo last changes", undoIcon);
+  const newButton = iconButton("New session", icon("plus"));
+  const closeButton = iconButton("Close Codemonkey", icon("x"), "agent-icon-button agent-close");
+  const actions = el("div", "agent-actions");
+  actions.append(undoButton, newButton, closeButton);
+  head.append(mark, title, modelPill, actions);
 
   transcript = el("div", "agent-transcript");
   transcript.setAttribute("role", "log");
@@ -56,18 +63,38 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
   const composer = el("div", "agent-composer");
   input = el("textarea", "agent-input");
   input.rows = 3;
-  input.placeholder = "Ask Codemonkey to change something in this folder";
   input.setAttribute("aria-label", "Message Codemonkey");
   const buttons = el("div", "agent-buttons");
-  const sendButton = el("button", "primary", "Send");
-  sendButton.type = "button";
-  const stopButton = el("button", "", "Stop");
-  stopButton.type = "button";
-  stopButton.disabled = true;
-  const hint = el("span", "agent-hint", "Enter to send, Shift+Enter for a new line");
-  buttons.append(sendButton, stopButton, hint);
+  const sendIcon = "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 19V5m-6 6 6-6 6 6\"/></svg>";
+  const stopIcon = "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"7\" y=\"7\" width=\"10\" height=\"10\" rx=\"1\" fill=\"currentColor\" stroke=\"none\"/></svg>";
+  const actionButton = iconButton("Send", sendIcon, "agent-composer-action");
+  buttons.append(actionButton);
   composer.append(input, buttons);
   root.append(head, transcript, composer);
+
+  function updateComposer() {
+    const label = running ? "Stop" : "Send";
+    if (actionButton.getAttribute("aria-label") !== label) {
+      actionButton.innerHTML = running ? stopIcon : sendIcon;
+      actionButton.setAttribute("aria-label", label);
+      actionButton.title = label;
+    }
+    actionButton.classList.toggle("is-running", running);
+    const disabled = !running && (submitting || !input.value.trim());
+    // Keep the action node mounted; an empty, disabled send returns focus to the draft.
+    if (disabled && root.ownerDocument.activeElement === actionButton) input.focus();
+    actionButton.disabled = disabled;
+    input.placeholder = running
+      ? "Working… Draft your next message"
+      : submitting ? "Sending…" : "Ask Codemonkey to change something";
+  }
+
+  function setRunning(value) {
+    running = Boolean(value);
+    updateComposer();
+  }
+
+  updateComposer();
 
   const diffHost = el("div", "agent-diff");
   diffHost.hidden = true;
@@ -85,8 +112,23 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
       option.title = entry.context ? `${entry.id} · ${entry.context} token window` : entry.id;
       modelSelect.append(option);
     }
-    if (current) modelSelect.value = current;
+    if (!entries.length) {
+      const option = el("option", "", "Select model");
+      option.value = "";
+      option.disabled = true;
+      modelSelect.append(option);
+      modelSelect.value = "";
+    } else if (current) {
+      modelSelect.value = current;
+    }
+    updateModelTitle();
   }
+
+  function updateModelTitle() {
+    const selected = modelSelect.selectedOptions[0];
+    modelSelect.title = selected?.title || selected?.textContent || "Select model";
+  }
+
   setModels(models, activeModel);
 
   /** Only the words that changed since the last paint are re-rendered. */
@@ -172,11 +214,13 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     card.append(el("strong", "", message.text || "Proposed change"));
     for (const file of message.files || []) {
       const row = el("div", "agent-file");
-      row.append(el("span", "", file.path));
+      const path = el("span", "agent-file-path", file.path);
+      path.title = file.path;
+      row.append(path);
       const view = el("button", "", "View");
       view.type = "button";
       view.onclick = () => showDiff(file);
-      const accept = el("button", "primary", "Accept");
+      const accept = el("button", "", "Accept");
       accept.type = "button";
       accept.onclick = () => client?.acceptHunks(message.toolCallId);
       const reject = el("button", "", "Reject");
@@ -185,7 +229,7 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
       row.append(view, accept, reject);
       card.append(row);
     }
-    const all = el("button", "", "Accept all files");
+    const all = el("button", "agent-accept-all", "Accept all files");
     all.type = "button";
     all.onclick = () => client?.acceptHunks(message.toolCallId);
     card.append(all);
@@ -249,7 +293,10 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     frame = requestAnimationFrame(paint);
   }
 
-  const onClient = () => schedule();
+  function onClient() {
+    setRunning(client?.isRunning());
+    schedule();
+  }
 
   function setClient(next) {
     renderedTokens.clear();
@@ -257,34 +304,57 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
     client = next;
     client.onChange = onClient;
     setModels(models, activeModel);
+    setRunning(client.isRunning());
     schedule();
   }
 
   async function submit() {
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || running || submitting || client?.isRunning()) return;
+    submitting = true;
     input.value = "";
-    await onCommand("send", text);
-    stopButton.disabled = !client?.isRunning();
-    schedule();
+    updateComposer();
+    try {
+      await onCommand("send", text);
+    } finally {
+      submitting = false;
+      if (client) setRunning(client.isRunning());
+      else updateComposer();
+      schedule();
+    }
   }
 
+  input.addEventListener("input", updateComposer);
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       submit().catch(() => {});
     }
   });
 
-  sendButton.onclick = () => submit().catch(() => {});
-  stopButton.onclick = () => onCommand("stop");
+  actionButton.onclick = () => {
+    if (running) return onCommand("stop");
+    return submit().catch(() => {});
+  };
   undoButton.onclick = () => onCommand("undo");
   newButton.onclick = () => onCommand("new-session");
   closeButton.onclick = () => hide();
   modelSelect.onchange = () => {
     activeModel = modelSelect.value;
+    updateModelTitle();
     onCommand("model", activeModel);
   };
+
+  function hide() {
+    if (!visible) return;
+    visible = false;
+    root.hidden = true;
+    diffHost.hidden = true;
+    diffHost.replaceChildren();
+    diffEditor?.dispose();
+    diffEditor = null;
+    onCommand("closed");
+  }
 
   return {
     root,
@@ -294,11 +364,7 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
       if (current) activeModel = current;
       setModels(list, activeModel);
     },
-    setRunning(running) {
-      stopButton.disabled = !running;
-      sendButton.disabled = running;
-      if (!running) input.focus();
-    },
+    setRunning,
     show() {
       if (visible) return;
       visible = true;
@@ -306,16 +372,7 @@ export function createAgentPanel({ el, icon, monaco, onCommand, models = [], mod
       schedule();
       input.focus();
     },
-    hide() {
-      if (!visible) return;
-      visible = false;
-      root.hidden = true;
-      diffHost.hidden = true;
-      diffHost.replaceChildren();
-      diffEditor?.dispose();
-      diffEditor = null;
-      onCommand("closed");
-    },
+    hide,
     toggle() {
       if (visible) this.hide();
       else this.show();

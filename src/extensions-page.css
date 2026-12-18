@@ -314,6 +314,7 @@
 }
 
 /* The renderer wraps wide tables, so the wrapper must also be bounded. */
+.ext-detail-content .md-table-wrap,
 .ext-detail-content .md-table-scroll {
   max-width: 100%;
   overflow-x: auto;
@@ -450,17 +451,22 @@
   background: transparent;
 }
 
+.ext-detail-content .md-table-wrap,
+.ext-detail-content .md-table-wrap,
 .ext-detail-content .md-table-scroll {
   max-width: 100%;
   overflow-x: auto;
   margin: 8px 0;
 }
 
+.ext-detail-content .md-table-wrap table,
 .ext-detail-content .md-table-scroll table {
   border-collapse: collapse;
   font-size: 11px;
 }
 
+.ext-detail-content .md-table-wrap th,
+.ext-detail-content .md-table-wrap td,
 .ext-detail-content .md-table-scroll th,
 .ext-detail-content .md-table-scroll td {
   padding: 3px 6px;
@@ -468,6 +474,7 @@
   border: 1px solid var(--line);
 }
 
+.ext-detail-content .md-table-wrap th,
 .ext-detail-content .md-table-scroll th {
   color: var(--bright);
   background: var(--chrome);
