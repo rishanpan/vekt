@@ -256,6 +256,47 @@ test("approval applies only selected hunks and undo restores original", async (t
   assert.equal(await readFile(path, "utf8"), "a\nb\nc\nd\n");
 });
 
+// Edits outlive the conversation that made them, so "Undo last changes" has to
+// reach a change recorded before the user started a new session. The journal
+// used to be cleared inside newSession(), which also runs at startup, so every
+// recorded change was discarded before Undo could read it and Undo restored
+// nothing at all.
+test("undo restores an edit recorded before a new session started", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "vekt-undo-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "a.txt");
+  await writeFile(path, "a\nb\nc\nd\n");
+  let session;
+  let attempt = 0;
+  let diff;
+  const undoDone = [];
+  const sdk = async (options) => {
+    const created = await createAgentSession(options);
+    created.session.agent.streamFn = async () => fakeStream(assistant(++attempt === 1
+      ? '<tool_call>{"name":"write","arguments":{"path":"a.txt","content":"A\\nb\\nC\\nd\\n"}}</tool_call>'
+      : "Done"));
+    return created;
+  };
+  session = await createSession({ root, model: "test/model", key: "test-key", sdk, emit(event) {
+    if (event.type === "diff_proposed") diff = event;
+    if (event.type === "awaiting_approval" && !event.resolved) {
+      assert.equal(diff.hunks.length, 2);
+      session.acceptHunks(event.toolCallId, diff.hunks.map((hunk) => hunk.id));
+    }
+    if (event.type === "undo_done") undoDone.push(event.files);
+  } });
+  t.after(() => session.dispose());
+  await session.prompt("Edit the file");
+  assert.equal(await readFile(path, "utf8"), "A\nb\nC\nd\n");
+  // A new session is a fresh conversation, not a fresh disk: the edit is still
+  // there, so it must still be undoable.
+  await session.newSession();
+  await session.undo();
+  assert.equal(await readFile(path, "utf8"), "a\nb\nc\nd\n");
+  // The restored file is reported by its path, which is absolute here.
+  assert.deepEqual(undoDone.at(-1), [path]);
+});
+
 test("persistent edit runs without approval, destructive shell still waits and is denied", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "vekt-auto-"));
   t.after(() => rm(root, { recursive: true, force: true }));

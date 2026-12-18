@@ -290,7 +290,14 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
   async function newSession() {
     dispose();
     state.running = false;
-    journal.clear();
+    // The journal is deliberately not cleared here. It holds what each edited
+    // file contained before the edit, which is a fact about the disk, not about
+    // the conversation that made the change: the edits from a previous session
+    // are still there, so "Undo last changes" has to be able to reach them.
+    // It used to clear here, and because this function also runs at startup
+    // every recorded change was discarded before the user could undo anything,
+    // so Undo reported nothing to restore. restore() empties the entries it
+    // rewinds, so the journal still cannot grow without bound.
     state.model = resolveModel(registry, state.model).id;
     publishModel("session_started");
   }
