@@ -101,6 +101,9 @@ mod direct {
   }
 
   pub fn set(name: &str, value: &str) -> Result<(), String> {
+    if !super::valid_name(name) {
+      return Err("That key name is not allowed.".to_string());
+    }
     let service = connect()?;
     let collection = service
       .get_default_collection()
@@ -124,6 +127,9 @@ mod direct {
   }
 
   pub fn get(name: &str) -> Result<Option<String>, String> {
+    if !super::valid_name(name) {
+      return Err("That key name is not allowed.".to_string());
+    }
     let service = connect()?;
     let collection = service
       .get_default_collection()
@@ -147,6 +153,9 @@ mod direct {
   }
 
   pub fn delete(name: &str) -> Result<(), String> {
+    if !super::valid_name(name) {
+      return Err("That key name is not allowed.".to_string());
+    }
     let service = connect()?;
     let collection = service
       .get_default_collection()
@@ -254,5 +263,25 @@ mod tests {
     assert!(!valid_name("Open Router"));
     assert!(!valid_name("key\nvalue"));
     assert!(!valid_name(&"a".repeat(65)));
+  }
+
+  /// The keyring-crate path validates in `entry`, but the direct secret
+  /// service module builds its own attribute map and used to take the name as
+  /// given. A rejected name reached the keychain there, so a long name, a
+  /// space or a newline was accepted on a desktop with an unaliased
+  /// collection where every other path refused it. Each call must refuse
+  /// before it touches the service at all.
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn direct_calls_refuse_a_name_the_rest_of_the_module_refuses() {
+    const REFUSED: &str = "That key name is not allowed.";
+    let long = "a".repeat(65);
+    let spaced = "Open Router";
+    let newline = "key\nvalue";
+    for name in [long.as_str(), spaced, newline] {
+      assert_eq!(super::direct::set(name, "value").unwrap_err(), REFUSED, "set {name:?}");
+      assert_eq!(super::direct::get(name).unwrap_err(), REFUSED, "get {name:?}");
+      assert_eq!(super::direct::delete(name).unwrap_err(), REFUSED, "delete {name:?}");
+    }
   }
 }
