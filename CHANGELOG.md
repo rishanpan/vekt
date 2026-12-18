@@ -1,12 +1,13 @@
 # Changelog
 
 ## 0.2.0
-- IntelliSense for TypeScript, JavaScript, JSON, HTML and CSS next to Python, each in its own language server, with the servers bundled in the app instead of downloaded
-- Rust gets hover, completions and diagnostics from rust-analyzer when it is on your PATH
-- Codemonkey, a coding assistant in a side panel: it reads and searches your files, proposes edits as diffs you accept or reject, and runs shell commands only after you allow them
-- Inline completions: the next line appears as grey text when you pause, Tab accepts it and Escape dismisses it
-- The OpenRouter key is kept in the system keychain, and no key ever reaches the editor page
-- Undo after a Codemonkey change restores the file as it was before that turn
+- IntelliSense for TypeScript, JavaScript, JSON, HTML and CSS alongside Python, each in its own bundled language server
+- Rust hover, completions and diagnostics via `rust-analyzer` when it is on your PATH, with a single stable server generation per language
+- VS Code-style Extensions panel: Open VSX search, Popular and Installed tabs, extension detail view (README, Features, Changelog and metadata), Install, Enable/Disable and Uninstall, plus an extension host for commands, completions and status items
+- Codemonkey AI side panel: model-agnostic via OpenRouter, reads and searches workspace files, proposes per-file inline diffs you accept or reject, and runs terminal commands only after approval
+- Inline ghost-text completions: Tab accepts and Escape dismisses
+- OpenRouter API keys are stored in the OS keychain and never exposed to the editor webview
+- Undo after a Codemonkey edit restores files to before that turn, with the undo journal preserved across sessions
 
 ## 0.1.5
 - Fixed Python completions: Vekt told Pyright it supports workspace folders, which made Pyright stall and never answer, so no suggestions appeared
