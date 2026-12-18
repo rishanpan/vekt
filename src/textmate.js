@@ -33,6 +33,7 @@ class State {
 let highlighter,
   queue = Promise.resolve();
 const registrations = new Map();
+const loadedLanguages = new WeakMap();
 export function enableTextMate(monaco, id) {
   if (registrations.has(id)) return registrations.get(id);
   const job = queue
@@ -40,7 +41,7 @@ export function enableTextMate(monaco, id) {
     .then(async () => {
       const name = Object.hasOwn(names, id) ? names[id] : id;
       if (!name) return false;
-      const { createHighlighter, bundledLanguages } = await import("shiki");
+      const { createHighlighter, bundledLanguages, bundledLanguagesInfo } = await import("shiki");
       if (!bundledLanguages[name]) return false;
       if (!highlighter) {
         const { createJavaScriptRegexEngine } = await import("shiki/engine/javascript");
@@ -76,10 +77,27 @@ export function enableTextMate(monaco, id) {
           }
         },
       });
+      const loaded = loadedLanguages.get(monaco) || new Map();
+      const info = bundledLanguagesInfo.find((entry) => entry.id === name || entry.aliases?.includes(name));
+      for (const alias of [id, name, ...(info ? [info.id, ...(info.aliases || [])] : [])]) {
+        loaded.set(alias.toLowerCase(), id);
+      }
+      loadedLanguages.set(monaco, loaded);
       return true;
     });
   queue = job;
   registrations.set(id, job);
   job.catch(() => registrations.delete(id));
   return job;
+}
+
+export function loadedFenceLanguage(language, loaded) {
+  return loaded?.get(String(language).toLowerCase()) || null;
+}
+
+export function colorizeLoadedFence(monaco, source, language) {
+  const id = loadedFenceLanguage(language, loadedLanguages.get(monaco));
+  // The installed provider uses the already-loaded grammar and the active
+  // Monaco token theme. No language or theme is loaded for a chat fence.
+  return id ? Promise.resolve().then(() => monaco.editor.colorize(source, id, { tabSize: 1 })) : null;
 }

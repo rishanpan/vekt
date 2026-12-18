@@ -1,0 +1,177 @@
+:root {
+  --diff-add: #9bcf9a;
+  --diff-del: var(--danger, #e06c75);
+}
+
+.agent-markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.agent-markdown h1,
+.agent-markdown h2,
+.agent-markdown h3,
+.agent-markdown h4,
+.agent-markdown h5,
+.agent-markdown h6 {
+  margin: 12px 0 6px;
+  color: var(--bright);
+  line-height: 1.3;
+}
+.agent-markdown h1 {
+  font-size: 19px;
+}
+.agent-markdown h2 {
+  font-size: 16px;
+}
+.agent-markdown h3 {
+  font-size: 14px;
+}
+.agent-markdown h4,
+.agent-markdown h5,
+.agent-markdown h6 {
+  font-size: 13px;
+}
+.agent-markdown a {
+  color: var(--accent);
+}
+.agent-markdown .md-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 8px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.agent-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.agent-markdown th,
+.agent-markdown td {
+  padding: 7px 10px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.agent-markdown th {
+  color: var(--bright);
+  background: var(--chrome);
+  font-weight: 600;
+}
+.agent-markdown td:last-child,
+.agent-markdown th:last-child {
+  border-right: 0;
+}
+.agent-markdown tbody tr:last-child td {
+  border-bottom: 0;
+}
+.agent-markdown .md-align-left {
+  text-align: left;
+}
+.agent-markdown .md-align-center {
+  text-align: center;
+}
+.agent-markdown .md-align-right {
+  text-align: right;
+}
+.agent-markdown .md-math-display,
+.agent-markdown .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.agent-markdown .katex-display {
+  margin: 0.7em 0;
+  padding: 0.2em 0;
+}
+.agent-markdown .katex {
+  overflow-wrap: normal;
+}
+.agent-markdown .md-math-fallback {
+  white-space: pre-wrap;
+  color: var(--fg);
+}
+.agent-markdown .md-fence {
+  min-width: 0;
+  margin: 8px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.agent-markdown .md-fence-head {
+  min-height: 31px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--chrome);
+  color: var(--muted);
+  font-size: 11px;
+}
+.agent-markdown .md-copy {
+  flex-shrink: 0;
+  min-height: 23px;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--fg);
+}
+.agent-markdown .md-fence .md-code {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  line-height: 1.65;
+  overflow: auto;
+  tab-size: 4;
+}
+.agent-markdown .md-fence .md-code::before {
+  content: none;
+}
+.agent-markdown .md-fence .md-code code {
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  font-size: 12px;
+}
+.md-copy-buffer {
+  position: fixed;
+  inset: auto auto 0 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.agent-markdown .md-diff-add {
+  color: var(--diff-add);
+}
+.agent-markdown .md-diff-del {
+  color: var(--diff-del);
+}
+.agent-markdown .md-diff-hunk {
+  color: var(--muted);
+}
+.agent-diffbody .monaco-editor .line-insert,
+.agent-diffbody .monaco-editor .gutter-insert,
+.agent-diffbody .monaco-editor .inline-added-margin-view-zone {
+  background-color: color-mix(in srgb, var(--diff-add) 16%, transparent);
+}
+.agent-diffbody .monaco-editor .line-delete,
+.agent-diffbody .monaco-editor .gutter-delete,
+.agent-diffbody .monaco-editor .inline-deleted-margin-view-zone {
+  background-color: color-mix(in srgb, var(--diff-del) 16%, transparent);
+}
+.agent-diffbody .monaco-editor .char-insert {
+  background-color: color-mix(in srgb, var(--diff-add) 28%, transparent);
+}
+.agent-diffbody .monaco-editor .char-delete,
+.agent-diffbody .monaco-editor .inline-deleted-text {
+  background-color: color-mix(in srgb, var(--diff-del) 28%, transparent);
+}
