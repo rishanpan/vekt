@@ -280,7 +280,9 @@
 
 .ext-detail-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(70px, 30%);
+  /* The metadata column only holds short labels, so it takes what it needs
+     rather than a fixed share that would squeeze the README. */
+  grid-template-columns: minmax(0, 1fr) minmax(64px, 26%);
   align-items: start;
   min-width: 0;
 }
