@@ -10,7 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { Type } from "@mariozechner/pi-ai";
 import { changeSet } from "./hunks.js";
-import { confinedPath, needsCommandApproval } from "./policy.js";
+import { confinedPath, localCommand, localPath, needsCommandApproval } from "./policy.js";
 
 const packageEntry = fileURLToPath(import.meta.resolve("@mariozechner/pi-coding-agent"));
 const editDiff = await import(pathToFileURL(join(dirname(packageEntry), "core/tools/edit-diff.js")).href);
@@ -39,6 +39,7 @@ export function previewEdit(before, edits, path) {
 }
 
 export function reviewableFileTools(root, review, { check = () => {}, record = () => {} } = {}) {
+  root = localPath(root);
   return [createWriteToolDefinition(root), createEditToolDefinition(root)].map((definition) => ({
     ...definition,
     executionMode: "sequential",
@@ -71,6 +72,7 @@ export function reviewableFileTools(root, review, { check = () => {}, record = (
 }
 
 export function readOnlyTools(root, { check = () => {}, output } = {}) {
+  root = localPath(root);
   const read = createReadToolDefinition(root);
   return [read, createLsToolDefinition(root), createGrepToolDefinition(root), createFindToolDefinition(root)].map((definition) => ({
     ...definition,
@@ -146,6 +148,7 @@ async function sandboxRun(root, command, signal, timeout, update) {
 }
 
 export function shellTool(root, { approvals, emit, mode, check, output, sandbox = false, remainingMs }) {
+  root = localPath(root);
   const definition = createBashToolDefinition(root, { spawnHook: (context) => {
     const env = { ...context.env };
     delete env.OPENROUTER_API_KEY;
@@ -156,7 +159,7 @@ export function shellTool(root, { approvals, emit, mode, check, output, sandbox 
     executionMode: "sequential",
     async execute(id, params, signal, onUpdate, ctx) {
       check(signal);
-      const command = String(params.command || "").trim();
+      const command = localCommand(String(params.command || "").trim());
       if (!command || command.length > 16000) throw new Error("Command is empty or too long for review.");
       const persistent = mode() === "persistent";
       const timeout = Math.min(120, Math.max(1, Number(params.timeout) || 120),
@@ -187,17 +190,17 @@ export function shellTool(root, { approvals, emit, mode, check, output, sandbox 
         const capacity = Math.max(0, 2_000_000 - text.length);
         text += value.slice(0, capacity);
         truncated ||= value.length > capacity;
-        update(text.slice(-10000));
+        update(localCommand(text.slice(-10000)));
       };
       let exitCode;
       try {
         ({ exitCode } = await createLocalBashOperations().exec(command, root,
           { onData, signal, timeout, env }));
       } catch (error) {
-        const limited = output.limit(result(text + "\n" + String(error.message)), id);
+        const limited = output.limit(result(localCommand(text + "\n" + String(error.message))), id);
         throw new Error(limited.content[0].text);
       }
-      const value = output.limit(result(text + (truncated ? "\n[Output retention limit reached]" : "") + "\nExit: " + (exitCode ?? "stopped")), id);
+      const value = output.limit(result(localCommand(text) + (truncated ? "\n[Output retention limit reached]" : "") + "\nExit: " + (exitCode ?? "stopped")), id);
       if (exitCode !== 0) throw new Error(value.content[0].text);
       return value;
     },

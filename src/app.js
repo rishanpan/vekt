@@ -511,16 +511,17 @@ function treeLine(item, depth, openList = false) {
 async function tree(path, depth, host, generation) {
   let items = await invoke("workspace_list", { path });
   if (generation !== treeGeneration) return;
-  if (treeEdit?.mode === "new" && treeEdit.folder === path)
+  if (treeEdit?.mode === "new" && treeEdit.folder === path) {
+    const isDir = Boolean(treeEdit.dir);
     host.append(
-      inlineInput("", depth, treeEdit.dir, async (name) => {
+      inlineInput("", depth, isDir, async (name) => {
         checkName(name);
         const target = path ? path + "/" + name : name;
-        const isDir = treeEdit.dir;
         await invoke("file_create", { path: target, dir: isDir });
         if (!isDir) await openFile(target);
       }),
     );
+  }
   for (const item of items) {
     host.append(treeLine(item, depth));
     if (item.dir && folders.has(item.path)) await tree(item.path, depth + 1, host, generation);
@@ -1360,7 +1361,7 @@ function showSettings() {
       el("span", "setting-value", "Manual"),
     ],
   ]);
-  const about = el("p", "settings-about", "VEKT 0.3.0");
+  const about = el("p", "settings-about", "VEKT 0.3.1");
   groups.append(about);
   page.append(head, wrap);
   const empty = el("p", "settings-empty", "No settings match your search.");

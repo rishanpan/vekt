@@ -2283,9 +2283,23 @@ input::placeholder {
   font-variant-ligatures: none;
   direction: ltr;
   unicode-bidi: isolate;
+  overflow: hidden;
+  font-kerning: none;
 }
 
 .xterm .xterm-screen.fim-showing .xterm-rows .xterm-cursor.xterm-cursor-block {
   background-color: transparent !important;
   box-shadow: inset 1px 0 var(--accent);
+}
+
+@keyframes fim-appear {
+  from { opacity: 0.18; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fim-terminal-ghost:not([hidden]),
+  .monaco-editor.fim-arriving .ghost-text-decoration,
+  .monaco-editor.fim-arriving .suggest-preview-text .ghost-text {
+    animation: fim-appear 90ms ease-out;
+  }
 }

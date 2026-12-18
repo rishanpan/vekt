@@ -38,15 +38,8 @@ function jsonCall(text, explicit = false) {
 
 function dsmlCalls(text) {
   const normalized = normalizeMarkers(text);
-  // The marker form arrives either wrapped in <function_calls> or bare, with
-  // the wrapper tag carrying a stray word after it, so both shapes are read.
-  // The close tag is not always the last thing in the message, so the body is
-  // taken from the first opening tag to the last closing one.
-  const wrapper = /<function_calls>\s*([\s\S]*?)\s*<\/function_calls>/.exec(normalized);
-  // A bare word after the marker names the wrapper, as in `<|DSML| calls>`, and
-  // leaves a matching close tag of its own, so both are read as a wrapper.
-  const bare = /<([A-Za-z_]\w*)>\s*([\s\S]*?)\s*<\/\1>/.exec(normalized);
-  const inner = (wrapper ? wrapper[1] : bare ? bare[2] : "").trim();
+  const wrapper = /^<([A-Za-z_]\w*)>\s*([\s\S]*?)\s*<\/\1>$/.exec(normalized);
+  const inner = wrapper ? wrapper[2] : normalized;
   if (!inner) return null;
   const calls = [];
   let rest = inner;
@@ -96,12 +89,28 @@ export function parseRawToolCalls(text, tools, validate = validateToolCall) {
   const clean = String(text).trim();
   if (!clean || clean.length > 262144) return [];
   let candidates = [];
-  const wrapped = /^<tool_call>\s*([\s\S]*?)\s*<\/tool_call>$/.exec(clean);
   const fenced = /^(```|~~~)(tool_call|json)\s*\n([\s\S]*?)\n\1\s*$/.exec(clean);
-  if (wrapped) candidates = [jsonCall(wrapped[1], true)];
-  else if (fenced) candidates = [jsonCall(fenced[3], fenced[2] === "tool_call")];
-  else if (/<[|｜]DSML[|｜]/.test(clean)) candidates = dsmlCalls(clean) || [];
-  else candidates = [jsonCall(clean)];
+  if (fenced) candidates = [jsonCall(fenced[3], fenced[2] === "tool_call")];
+  else if (clean.startsWith("{")) candidates = [jsonCall(clean)];
+  else {
+    // Accept a complete trailing envelope after narration. Never scan past
+    // an invalid first call or interpret a quoted example as an instruction.
+    const start = clean.search(/<tool_call>|<[|｜]DSML[|｜]/i);
+    if (start < 0) return [];
+    const prose = clean.slice(0, start).replace(/(?<!`)`[^`\n]+`(?!`)/g, " ");
+    if (/```|~~~|(?:^|\n)\s*>|["'`]\s*$|\b(?:example|sample|illustration|syntax|for instance|do not execute)\b/i.test(prose)) return [];
+    const block = clean.slice(start);
+    if (/^<[|｜]DSML[|｜]/i.test(block)) candidates = dsmlCalls(block) || [];
+    else {
+      let rest = block;
+      while (rest) {
+        const match = /^<tool_call>([\s\S]*?)<\/tool_call>\s*/.exec(rest);
+        if (!match) return [];
+        candidates.push(jsonCall(match[1], true));
+        rest = rest.slice(match[0].length);
+      }
+    }
+  }
   if (!candidates.length || candidates.some((call) => !call)) return [];
   try {
     return candidates.map((candidate) => {
@@ -111,6 +120,12 @@ export function parseRawToolCalls(text, tools, validate = validateToolCall) {
       // Pi validates again just before execution.
       if (Object.keys(call.arguments).some((key) => !Object.hasOwn(definition.parameters?.properties || {}, key)))
         throw new Error("Unknown argument");
+      // Pi coerces null into an empty string. A malformed write could
+      // otherwise turn into a proposal to truncate the entire file.
+      for (const [name, value] of Object.entries(call.arguments)) {
+        if (definition.parameters.properties[name]?.type === "string" && typeof value !== "string")
+          throw new Error("Expected a string argument");
+      }
       return { ...call, arguments: validate(tools, call) };
     });
   } catch { return []; }

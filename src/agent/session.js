@@ -6,9 +6,9 @@ import {
 import { createJournal } from "./journal.js";
 import { createApprovals } from "./approvals.js";
 import { fileTools, readOnlyTools, shellTool, outputTool, readOptional, sandboxAvailable } from "./tools.js";
-import { DEFAULT_MODEL, SYSTEM_PROMPT, resolveModel, modelCapabilities, effortFor, settingsFor } from "./capabilities.js";
+import { DEFAULT_MODEL, SYSTEM_PROMPT, needsEditNudge, resolveModel, modelCapabilities, effortFor, settingsFor } from "./capabilities.js";
 import { wrapStream, stripSentinels } from "./tool-call-adapter.js";
-import { createBudget, PERSISTENT_LIMITS } from "./policy.js";
+import { createBudget, localCommand, localPath, PERSISTENT_LIMITS } from "./policy.js";
 import { createOutputStore } from "./output.js";
 
 function friendlyError(error) {
@@ -22,6 +22,7 @@ function friendlyError(error) {
 }
 
 export async function createSession({ root, key, model, emit, trace = () => {}, sdk = createAgentSession, registry: suppliedRegistry }) {
+  root = localPath(root);
   const journal = createJournal(root, readOptional);
   const output = createOutputStore();
   const selections = new Map();
@@ -38,6 +39,7 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
   });
   const state = {
     model: model || DEFAULT_MODEL, session: null, running: false, cancelled: false,
+    mutation: false, prose: false, denied: false,
     failure: null, output: false, mode: "approval", budget: null, final: "", lastProgress: 0,
   };
 
@@ -102,8 +104,11 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
       const text = (message.content || []).filter((part) => part.type === "text").map((part) => part.text).join("");
       const thinking = (message.content || []).filter((part) => part.type === "thinking").map((part) => part.thinking).join("\n");
       if (thinking) emit({ type: "thinking_delta", text: stripSentinels(thinking).slice(-2000) });
+      const calls = (message.content || []).filter((part) => part.type === "toolCall");
+      state.mutation ||= calls.some((part) => part.name === "write" || part.name === "edit");
+      state.prose = !calls.length && (!message.stopReason || message.stopReason === "stop");
       state.final = text;
-      const visible = text.replace(/(?:^|\n)TASK_(?:COMPLETE|BLOCKED)\s*$/, "");
+      const visible = localCommand(text).replace(/(?:^|\n)TASK_(?:COMPLETE|BLOCKED)\s*$/, "");
       if (visible) {
         state.output = true;
         for (let offset = 0; offset < visible.length; offset += 64000)
@@ -114,13 +119,18 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
       if (failure) state.failure = new Error(friendlyError(failure.errorMessage));
     } else if (event.type === "tool_execution_start") {
       state.output = true;
-      emit({ type: "tool_start", toolCallId: event.toolCallId, tool: event.toolName, args: JSON.stringify(event.args ?? {}).length > 16000 ? "[Large arguments; see diff or approval]" : event.args });
+      state.prose = false;
+      state.mutation ||= event.toolName === "edit" || event.toolName === "write";
+      const args = { ...event.args };
+      if (typeof args.path === "string") args.path = localPath(args.path);
+      if (typeof args.command === "string") args.command = localCommand(args.command);
+      emit({ type: "tool_start", toolCallId: event.toolCallId, tool: event.toolName, args: JSON.stringify(args).length > 16000 ? "[Large arguments; see diff or approval]" : args });
     } else if (event.type === "tool_execution_update") {
       const text = (event.partialResult?.content || []).filter((item) => item.type === "text").map((item) => item.text).join("\n");
-      if (text) emit({ type: "tool_update", toolCallId: event.toolCallId, text: text.slice(-10000) });
+      if (text) emit({ type: "tool_update", toolCallId: event.toolCallId, text: localCommand(text.slice(-10000)) });
     } else if (event.type === "tool_execution_end") {
       const text = (event.result?.content || []).filter((item) => item.type === "text").map((item) => item.text).join("\n");
-      if (text) emit({ type: "tool_update", toolCallId: event.toolCallId, text });
+      if (text) emit({ type: "tool_update", toolCallId: event.toolCallId, text: localCommand(text) });
       emit({ type: "tool_end", toolCallId: event.toolCallId, tool: event.toolName, isError: !!event.isError });
     }
   }
@@ -143,6 +153,7 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
     async execute(...args) {
       check(args[2]);
       state.budget?.action();
+      state.mutation ||= tool.name === "edit" || tool.name === "write";
       return tool.execute(...args);
     },
   }));
@@ -190,6 +201,7 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
     state.failure = null;
     state.output = false;
     state.final = "";
+    state.mutation = state.prose = state.denied = false;
     state.lastProgress = 0;
     state.model = resolveModel(registry, state.model).id;
     state.mode = options.mode === "persistent" ? "persistent" : "approval";
@@ -225,20 +237,28 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
       else await state.session.prompt(instruction);
       if (state.session.agent.state.errorMessage && !state.cancelled)
         state.failure ||= new Error(friendlyError(state.session.agent.state.errorMessage));
-      // Pi performs the native tool-result loop. A bounded continuation is only
-      // needed when the model stops in prose without a completion declaration.
-      for (let count = 0; count < 2 && state.mode === "persistent" &&
-        capabilities().tools && !state.failure && !state.cancelled &&
-        !/(?:^|\n)TASK_(?:COMPLETE|BLOCKED)\s*$/.test(state.final); count += 1) {
+      // Pi already loops on tool results. Only resume after that loop stops.
+      const unfinished = () => !/(?:^|\n)TASK_(?:COMPLETE|BLOCKED)\s*$/.test(state.final);
+      const shouldResume = () => !state.failure && !state.cancelled && !state.denied &&
+        capabilities().tools && unfinished() && (state.mode === "persistent" ||
+          (!state.mutation && state.prose && needsEditNudge(clean, state.final)));
+      for (let count = 0; count < 2 && shouldResume(); count++) {
         check();
-        await state.session.prompt("Continue the outstanding task if necessary. If finished or blocked, report evidence and end with TASK_COMPLETE or TASK_BLOCKED.");
+        state.final = "";
+        state.prose = false;
+        const nudge = state.mode === "persistent"
+          ? "Continue the outstanding task if necessary. If finished or blocked, report evidence and end with TASK_COMPLETE or TASK_BLOCKED."
+          : "You promised a requested change but made no edit. Invoke edit or write now for review, without further narration. Respect the original scope and approvals. If blocked, explain why.";
+        emit({ type: "text_delta", text: "\n\n" });
+        await state.session.prompt(nudge);
         if (state.session.agent.state.errorMessage && !state.cancelled)
           state.failure ||= new Error(friendlyError(state.session.agent.state.errorMessage));
       }
+      if (state.mode === "approval" && shouldResume())
+        emit({ type: "notice", text: "No edit was proposed after two follow-ups." });
       if (state.failure && !state.cancelled) throw state.failure;
       if (!state.cancelled && !state.output) throw new Error("Codemonkey returned no text or tool activity.");
-      if (!state.cancelled && state.mode === "persistent" && capabilities().tools &&
-        !/(?:^|\n)TASK_(?:COMPLETE|BLOCKED)\s*$/.test(state.final))
+      if (state.mode === "persistent" && shouldResume())
         emit({ type: "text_delta", text: "\n\nPersistent continuation limit reached; review the action log." });
     } catch (error) {
       if (!state.cancelled) throw new Error(friendlyError(error));
@@ -268,6 +288,7 @@ export async function createSession({ root, key, model, emit, trace = () => {}, 
     }
     if (!approvals.answer(id, decision))
       emit({ type: "error", message: "That approval is no longer waiting.", nonTerminal: true });
+    else if (decision !== "allow") state.denied = true;
   }
 
   async function undo() {

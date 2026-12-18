@@ -10,7 +10,7 @@ import {
   selectModel,
 } from "../src/fim-client.js";
 import { editorPrompt, registerFim } from "../src/fim-editor.js";
-import { CommandLine, ghostAction, readPrompt, terminalPrompt } from "../src/fim-terminal.js";
+import { attachTerminalFim, CommandLine, ghostAction, readPrompt, terminalPrompt } from "../src/fim-terminal.js";
 
 test("the fast Base model is the default and unknown ids cannot select a path", () => {
   assert.deepEqual(
@@ -115,18 +115,18 @@ test("debounce replaces pending work and cancels in-flight generations immediate
   const a = queue.request("a", "m", "abc");
   const b = queue.request("b", "m", "abcd");
   assert.equal(await a, "");
-  fire(200);
+  fire(75);
   assert.equal(calls.length, 1);
   const c = queue.request("c", "m", "git st", true);
   assert.deepEqual(stops, [calls[0].requestId]);
   queue.cancel("b");
   assert.equal(await b, "");
-  fire(220);
+  fire(90);
   calls[0].resolve("stale");
   calls[1].resolve("atus");
   assert.equal(await c, "atus");
   const repeat = queue.request("b", "m", "abcd");
-  fire(200);
+  fire(75);
   queue.clear();
   assert.equal(await repeat, "");
 });
@@ -135,7 +135,7 @@ test("backspace/retype hits the cache without a timer, with suffix, model and ta
   const { queue, calls, fire, timers } = control();
   const prompt = fimPrompt("a", "b");
   const first = queue.request(1, "fast", prompt);
-  fire(200);
+  fire(75);
   calls[0].resolve("hello");
   assert.equal(await first, "hello");
   assert.equal(await queue.request(2, "fast", prompt), "hello");
@@ -398,4 +398,176 @@ test("failed downloads leave retry available without activating either provider"
   assert.equal(client.active("terminal"), false);
   assert.equal(client.active("editor"), false);
   await client.dispose();
+});
+
+for (const terminal of [false, true]) {
+  test((terminal ? "terminal" : "editor") + " types through, erases and retypes without IPC", async () => {
+    const { queue, calls, fire, timers } = control();
+    const prefix = terminal ? "git st" : "const result = st";
+    const prompt = (extra, suffix = ";") => fimPrompt(prefix + extra, suffix, "# work");
+    const first = queue.request(1, "fast", prompt(""), terminal);
+    fire(terminal ? 90 : 75);
+    calls[0].resolve("atus --short");
+    await first;
+    for (const typed of ["a", "atu", "at", "a", "", "atus "]) {
+      const expected = "atus --short".slice(typed.length);
+      assert.equal(queue.lookup("fast", prompt(typed), terminal), expected);
+      assert.equal(await queue.request(2, "fast", prompt(typed), terminal), expected);
+    }
+    assert.equal(timers.size, 0);
+    assert.equal(calls.length, 1);
+    assert.equal(queue.lookup("fast", prompt("a", "!"), terminal), undefined);
+    assert.equal(queue.lookup("fast", prompt("a"), !terminal), undefined);
+    assert.equal(queue.lookup("slow", prompt("a"), terminal), undefined);
+    assert.equal(queue.lookup("fast", prompt("ax"), terminal), undefined);
+    queue.clear();
+    assert.equal(queue.lookup("fast", prompt("a"), terminal), undefined);
+  });
+}
+
+test("sliding UTF-8 prompt windows stay within 2048 tokens with headroom", async () => {
+  const { queue, calls, fire } = control();
+  const prompt = (end, name = "a") =>
+    fimPrompt("🐈".repeat(900) + "return " + end, "🐈".repeat(900), name.repeat(400));
+  assert.ok(Buffer.byteLength(prompt("")) <= 1950);
+  const a = queue.request("a", "m", prompt(""));
+  fire(75);
+  calls[0].resolve("café.length");
+  await a;
+  assert.equal(queue.lookup("m", prompt("café")), ".length");
+  assert.equal(queue.lookup("m", prompt("café", "b")), undefined);
+});
+
+test("cancelled responses cannot poison the recent prefix cache", async () => {
+  const { queue, calls, stops, fire } = control();
+  const a = queue.request("a", "m", fimPrompt("a"));
+  fire(75);
+  queue.cancel("a");
+  calls[0].resolve("bc");
+  assert.equal(await a, "");
+  assert.equal(stops.length, 1);
+  assert.equal(queue.lookup("m", fimPrompt("ab")), undefined);
+});
+
+test("editor cancels at cursor movement, before a replacement provider request", async () => {
+  const { queue, calls, stops, fire } = control();
+  const events = {};
+  const listen = (id) => (fn) => {
+    events[id] = fn;
+    return { dispose() { delete events[id]; } };
+  };
+  let provider;
+  const monaco = {
+    editor: { EditorOption: { readOnly: 1 }, addKeybindingRules: () => ({ dispose() {} }) },
+    languages: { registerInlineCompletionsProvider(_, p) { provider = p; return { dispose() {} }; } },
+    KeyCode: {}, KeyMod: {}, Range: { fromPositions: (pos) => pos },
+  };
+  const position = { lineNumber: 1, column: 2, equals: () => true };
+  const model = {
+    uri: { path: "a.py" }, getOffsetAt: () => 1, getPositionAt: () => position,
+    getValueLength: () => 1, getValueInRange: () => "a", getLanguageId: () => "python",
+    getVersionId: () => 1, isDisposed: () => false,
+  };
+  const editor = {
+    hasTextFocus: () => true, getModel: () => model, getPosition: () => position,
+    getSelection: () => ({ isEmpty: () => true }), getOption: () => false,
+    createContextKey: () => ({ reset() {} }), getDomNode: () => null,
+    onDidChangeCursorPosition: listen("cursor"), onDidChangeModelContent: listen("change"),
+    onDidChangeModel: listen("model"), onDidBlurEditorText: listen("blur"), onDidDispose: listen("dispose"),
+  };
+  const handle = registerFim(monaco, {
+    subscribe(fn) { fn(); return () => {}; }, active: () => true,
+    request: (owner, prompt) => queue.request(owner, "m", prompt), cancel: queue.cancel,
+  });
+  handle.attach(editor);
+  for (const name of ["cursor", "change", "blur", "model"]) {
+    const response = provider.provideInlineCompletions(model, position, {}, {
+      onCancellationRequested: () => ({ dispose() {} }),
+    });
+    fire(75);
+    events[name]();
+    assert.equal(stops.at(-1), calls.at(-1).requestId);
+    calls.at(-1).resolve("obsolete");
+    assert.equal(await response, undefined);
+  }
+  handle.dispose();
+  assert.deepEqual(events, {});
+});
+
+test("terminal preserves the overlay across delayed echoes and only inserts visible text", async (t) => {
+  const { queue, calls, fire, stops } = control();
+  const events = {}, writes = [];
+  const on = (name) => (fn) => {
+    events[name] = fn;
+    return { dispose() { delete events[name]; } };
+  };
+  let text = "$ ", keydown;
+  const overlay = {
+    style: {}, setAttribute() {}, remove() {},
+    get scrollWidth() { return this.textContent.length * 10; },
+  };
+  const screen = {
+    querySelector: () => null, classList: { add() {}, remove() {} }, append() {},
+    getBoundingClientRect: () => ({ width: 120, height: 40 }),
+  };
+  const original = globalThis.document;
+  globalThis.document = { activeElement: {}, createElement: () => overlay };
+  t.after(() => {
+    if (original === undefined) delete globalThis.document;
+    else globalThis.document = original;
+  });
+  const active = {
+    type: "normal", baseY: 0, viewportY: 0, cursorY: 0,
+    get cursorX() { return text.length; },
+    getLine: () => ({ translateToString: (_, start, end) => text.slice(start, end) }),
+  };
+  const term = {
+    element: { contains: () => true, querySelector: () => screen, addEventListener() {}, removeEventListener() {} },
+    buffer: { active }, cols: 12, rows: 2, options: { fontSize: 16, fontFamily: "Consolas" },
+    attachCustomKeyEventHandler(fn) { keydown = fn; }, hasSelection: () => false,
+    onRender: on("render"), onCursorMove: on("move"), onScroll: on("scroll"),
+    onResize: on("resize"), onSelectionChange: on("select"),
+  };
+  const client = {
+    subscribe(fn) { fn(); return () => {}; }, active: () => true,
+    lookup: (prompt) => queue.lookup("fast", prompt, true),
+    request: (owner, prompt) => queue.request(owner, "fast", prompt, true),
+    cancel: queue.cancel,
+  };
+  const ui = attachTerminalFim({ term, client, shell: "bash", cwd: "/tmp", running: () => true,
+    write: (s) => writes.push(s) });
+  t.after(() => ui.dispose());
+  const press = (key) => keydown({ key, type: "keydown", preventDefault() {}, stopPropagation() {} });
+  ui.input("git st");
+  text += "git st";
+  events.render();
+  fire(90);
+  calls[0].resolve("atus --short");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(overlay.textContent, "atus");
+  assert.equal(overlay.style.left, "80px");
+  for (const char of "at") {
+    assert.equal(press(char), true);
+    ui.input(char);
+    assert.equal(overlay.hidden, false);
+  }
+  text += "at";
+  events.render();
+  assert.equal(overlay.textContent, "us");
+  assert.equal(overlay.style.left, "100px");
+  assert.equal(calls.length, 1);
+  assert.equal(press("Tab"), false);
+  assert.deepEqual(writes, ["us"]);
+  assert.ok(overlay.hidden);
+  ui.input("\r");
+  ui.input("echo");
+  text = "$ echo";
+  events.render();
+  fire(90);
+  text = "$ ech";
+  events.move();
+  assert.deepEqual(stops, [calls[1].requestId]);
+  calls[1].resolve("obsolete");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(overlay.hidden);
 });

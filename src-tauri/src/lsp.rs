@@ -107,7 +107,7 @@ fn workspace_directory(app: &AppHandle, cwd: &str) -> Result<PathBuf, String> {
   if !directory.starts_with(&root) || !directory.is_dir() {
     return Err("Language server folder is outside the open workspace".into());
   }
-  Ok(directory)
+  Ok(super::process_path(&directory).into_owned())
 }
 
 fn find_node() -> PathBuf {
@@ -181,7 +181,7 @@ fn build_command(
   cwd: PathBuf,
 ) -> Result<Command, String> {
   let resolved = resolve_program(app, program)?;
-  let program = resolved.to_string_lossy().to_string();
+  let program = super::display_path(&resolved);
   let program = program.as_str();
   let is_script = program.ends_with(".js") || program.ends_with(".mjs") || program.ends_with(".cjs");
   let mut command = if is_script {

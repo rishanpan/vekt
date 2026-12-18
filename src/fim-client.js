@@ -15,15 +15,17 @@ function windowText(text, bytes, tail) {
     .replace(/^\ufffd|\ufffd$/gu, "");
 }
 
+const prefixBytes = 1200;
+
 // A byte ceiling also bounds token count for unbroken strings and CJK text.
 export function fimPrompt(prefix, suffix = "", hint = "") {
   const start = hint ? windowText(hint.replace(/[\r\n]/g, " "), 224, false) + "\n" : "";
   return (
     "<|fim_prefix|>" +
     start +
-    windowText(prefix, 2700, true) +
+    windowText(prefix, prefixBytes, true) +
     "<|fim_suffix|>" +
-    windowText(suffix, 850, false) +
+    windowText(suffix, 440, false) +
     "<|fim_middle|>"
   );
 }
@@ -58,6 +60,31 @@ export class Lru {
   }
 }
 
+// Only reuse a continuation if both sides of the cursor still agree.
+// In long files the prefix slides left as the user types. Keep the hint
+// fixed and reproduce the same UTF-8 window before accepting a match.
+function remaining(previous, prompt, text) {
+  const split = previous.indexOf("<|fim_suffix|>");
+  if (split < 0 || !prompt.endsWith(previous.slice(split))) return;
+  const before = previous.slice(0, split);
+  const after = prompt.slice(0, prompt.length - previous.length + split);
+  if (after.startsWith(before)) {
+    const typed = after.slice(before.length);
+    if (typed && text.startsWith(typed)) return text.slice(typed.length);
+    return;
+  }
+  const newline = before.indexOf("\n");
+  const header = before.slice(0, newline < 0 ? "<|fim_prefix|>".length : newline + 1);
+  if (!after.startsWith(header)) return;
+  const body = before.slice(header.length);
+  if (body.length + text.length < prefixBytes / 4) return;
+  for (let n = 1; n <= text.length; n++) {
+    const typed = text.slice(0, n);
+    if (after.endsWith(typed) && header + windowText(body + typed, prefixBytes, true) === after)
+      return text.slice(n);
+  }
+}
+
 // Map hashes the bounded prompt string and checks equality on collisions.
 export function scheduler({ send, abort, clock = globalThis, cache = new Lru() }) {
   let sequence = 0,
@@ -70,10 +97,23 @@ export function scheduler({ send, abort, clock = globalThis, cache = new Lru() }
     job.resolve("");
     if (job.sent) abort(job.id);
   }
+  const recent = new Lru(16);
+  function lookup(model, prompt, terminal = false) {
+    const key = JSON.stringify([model, terminal, prompt]);
+    const exact = cache.get(key);
+    if (exact !== undefined) return exact;
+    for (const item of [...recent.items.values()].reverse()) {
+      if (item.model !== model || item.terminal !== terminal) continue;
+      const rest = remaining(item.prompt, prompt, item.text);
+      if (rest === undefined) continue;
+      if (rest) cache.set(key, rest);
+      return rest;
+    }
+  }
   function request(owner, model, prompt, terminal = false) {
     cancel();
     const key = JSON.stringify([model, terminal, prompt]);
-    const hit = cache.get(key);
+    const hit = lookup(model, prompt, terminal);
     if (hit !== undefined) return Promise.resolve(hit);
     return new Promise((resolve, reject) => {
       const job = { owner, resolve, id: ++sequence };
@@ -89,7 +129,10 @@ export function scheduler({ send, abort, clock = globalThis, cache = new Lru() }
             );
             if (job !== current) return;
             const text = trimCompletion(result, terminal);
-            if (text.trim()) cache.set(key, text);
+            if (text.trim()) {
+              cache.set(key, text);
+              recent.set(key, { model, terminal, prompt, text });
+            }
             resolve(text);
           } catch (e) {
             if (job === current) reject(e);
@@ -97,16 +140,18 @@ export function scheduler({ send, abort, clock = globalThis, cache = new Lru() }
             if (job === current) current = null;
           }
         },
-        terminal ? 220 : 200,
+        terminal ? 90 : 75,
       );
     });
   }
   return {
     request,
+    lookup,
     cancel,
     clear() {
       cancel();
       cache.clear();
+      recent.clear();
     },
   };
 }
@@ -335,6 +380,9 @@ export function createFim({ settings, save, invoke, listen }) {
     cancelDownload() {
       cancelled = true;
       return invoke("fim_cancel_download").catch(fail);
+    },
+    lookup(prompt, terminal = false) {
+      if (active(terminal ? "terminal" : "editor")) return queue.lookup(model().id, prompt, terminal);
     },
     cancel: queue.cancel,
     clear: queue.clear,

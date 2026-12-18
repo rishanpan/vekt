@@ -185,7 +185,7 @@ pub fn fim_status(app: AppHandle, state: State<'_, FimState>) -> Outcome<Value> 
     inner.reap();
     let server = inner.server.as_ref();
     Ok(json!({
-        "runtime":binary.as_ref().map(|p| p.to_string_lossy()), "managed":managed,
+        "runtime":binary.as_deref().map(super::paths::display_path), "managed":managed,
         "runtimeBytes":runtime().map(|r| r.bytes).unwrap_or(0),
         "models":MODELS.map(|m| json!({"id":m.id, "bytes":m.bytes,"installed":installed(&dir,m)})),
         "download":inner.download.as_ref().map(|d| d.0),
@@ -221,7 +221,7 @@ async fn fetch(asset: Asset, path: &Path, progress: &impl Fn(u64, &'static str))
         .https_only(true)
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(60))
-        .user_agent("Vekt/0.3.0")
+        .user_agent("Vekt/0.3.1")
         .build()
         .map_err(error)?;
     let mut response = client
@@ -456,12 +456,30 @@ fn free_port() -> io::Result<u16> {
         .local_addr()?
         .port())
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Backend {
+    Auto,
+    LegacyGpu,
+    Cpu,
+}
+
+impl Backend {
+    fn fallback(self, timed_out: bool) -> Option<Self> {
+        match self {
+            Self::Auto if !timed_out => Some(Self::LegacyGpu),
+            Self::Auto | Self::LegacyGpu => Some(Self::Cpu),
+            Self::Cpu => None,
+        }
+    }
+}
+
 fn server_command(
     binary: &Path,
     file: &Path,
     port: u16,
     key: &str,
     alias: &str,
+    backend: Backend,
 ) -> Outcome<Command> {
     if port == 0 || !file.is_absolute() || !binary.is_absolute() || key.is_empty() {
         return Err("Invalid local completion server configuration".into());
@@ -493,9 +511,9 @@ fn server_command(
             "--alias",
             alias,
             "--ctx-size",
-            "4096",
+            "2048",
             "--cache-reuse",
-            "256",
+            "64",
             "--threads",
             &threads.to_string(),
             "--parallel",
@@ -507,6 +525,12 @@ fn server_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Older builds accept numeric counts only and a boolean flash flag.
+    cmd.args(match backend {
+        Backend::Auto => &["-ngl", "auto", "--flash-attn", "auto"][..],
+        Backend::LegacyGpu => &["-ngl", "99"],
+        Backend::Cpu => &["-ngl", "0"],
+    });
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -520,6 +544,7 @@ async fn start(dir: &Path, state: &FimState, m: Asset) -> Outcome<()> {
     if !installed(dir, m) {
         return Err("Install the selected model first.".into());
     }
+    let mut backend = Backend::Auto;
     let port = free_port().map_err(error)?;
     let address = format!("http://127.0.0.1:{port}");
     let key = Uuid::new_v4().simple().to_string();
@@ -530,6 +555,11 @@ async fn start(dir: &Path, state: &FimState, m: Asset) -> Outcome<()> {
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(error)?;
+    let launch = |backend| {
+        server_command(&binary, &weights(dir, m), port, &key, &alias, backend)?
+            .spawn()
+            .map_err(|e| format!("Cannot launch llama-server: {e}"))
+    };
     {
         let mut inner = state.lock();
         inner.reap();
@@ -544,9 +574,7 @@ async fn start(dir: &Path, state: &FimState, m: Asset) -> Outcome<()> {
             return Ok(());
         }
         inner.stop();
-        let child = server_command(&binary, &weights(dir, m), port, &key, &alias)?
-            .spawn()
-            .map_err(|e| format!("Cannot launch llama-server: {e}"))?;
+        let child = launch(backend)?;
         inner.server = Some(Server {
             child,
             model: m.id,
@@ -558,7 +586,7 @@ async fn start(dir: &Path, state: &FimState, m: Asset) -> Outcome<()> {
         });
     }
     // A port reservation ends before exec. Verify our random alias before sending source.
-    let begin = Instant::now();
+    let mut begin = Instant::now();
     loop {
         sleep(Duration::from_millis(120)).await;
         {
@@ -566,13 +594,32 @@ async fn start(dir: &Path, state: &FimState, m: Asset) -> Outcome<()> {
             let Some(s) = inner.server.as_mut().filter(|s| s.key == key) else {
                 return Err("Start cancelled".into());
             };
-            if let Some(code) = s.child.try_wait().map_err(error)? {
-                inner.stop();
-                return Err(format!("llama-server exited ({code}). Check runtime compatibility, model and available memory."));
-            }
-            if begin.elapsed() > Duration::from_secs(120) {
-                inner.stop();
-                return Err("llama-server did not become ready in two minutes.".into());
+            let exited = s.child.try_wait().map_err(error)?;
+            let timed_out = begin.elapsed() > Duration::from_secs(60);
+            if exited.is_some() || timed_out {
+                // Retry only while this startup still owns the slot. A stop
+                // or model switch removes the key and cannot respawn a child.
+                let Some(next) = backend.fallback(timed_out) else {
+                    inner.stop();
+                    return Err(match exited {
+                        Some(code) => format!("llama-server exited ({code}). Check runtime compatibility, model and available memory."),
+                        None => "llama-server did not become ready on CPU.".into(),
+                    });
+                };
+                if exited.is_none() {
+                    let _ = s.child.kill();
+                    let _ = s.child.wait();
+                }
+                backend = next;
+                s.child = match launch(backend) {
+                    Ok(child) => child,
+                    Err(message) => {
+                        inner.stop();
+                        return Err(message);
+                    }
+                };
+                begin = Instant::now();
+                continue;
             }
         }
         let Ok(res) = client
@@ -639,7 +686,7 @@ pub fn fim_cancel_completion(state: State<'_, FimState>, request_id: u64) {
 }
 
 fn payload(prompt: &str, terminal: bool) -> Outcome<Value> {
-    if prompt.len() > 3900
+    if prompt.len() > 1950
         || !prompt.starts_with(STOP[3])
         || !prompt.ends_with(STOP[5])
         || !prompt.contains(STOP[4])
@@ -648,10 +695,10 @@ fn payload(prompt: &str, terminal: bool) -> Outcome<Value> {
         return Err("Invalid FIM context".into());
     }
     let mut stop = STOP.to_vec();
-    stop.push(if terminal { "\n" } else { "\n\n" });
+    stop.extend(["\n", "\r"]);
     Ok(
-        json!({"prompt":prompt,"temperature":0.0,"n_predict":if terminal {48} else {64},
-        "cache_prompt":true,"stream":true,"stop":stop}),
+        json!({"prompt":prompt,"temperature":0.0,"n_predict":if terminal {32} else {48},
+        "id_slot":0,"cache_prompt":true,"stream":true,"stop":stop}),
     )
 }
 fn sanitize(text: &str, terminal: bool) -> String {
@@ -678,7 +725,7 @@ fn sanitize(text: &str, terminal: bool) -> String {
 }
 
 // Read SSE frames across arbitrary HTTP chunks. Slow CPUs can return a useful
-// first fragment without waiting for a full 64-token generation.
+// first fragment without waiting for a full generation.
 async fn generate(builder: reqwest::RequestBuilder, terminal: bool) -> Outcome<String> {
     let mut response = builder
         .send()
@@ -713,7 +760,7 @@ async fn generate(builder: reqwest::RequestBuilder, terminal: bool) -> Outcome<S
             if !output.trim().is_empty() {
                 let elapsed = first.get_or_insert_with(Instant::now).elapsed();
                 if output.contains('\n') && !output.starts_with('\n')
-                    || (elapsed > Duration::from_millis(380)
+                    || (elapsed > Duration::from_millis(170)
                         && output.trim().len() >= 3
                         && !output.ends_with('<'))
                 {
@@ -816,7 +863,10 @@ mod tests {
             assert_eq!(p["prompt"], text);
             assert_eq!(p["cache_prompt"], true);
             assert_eq!(p["stream"], true);
-            assert_eq!(p["n_predict"], if terminal { 48 } else { 64 });
+            assert_eq!(p["temperature"], 0.0);
+            assert_eq!(p["id_slot"], 0);
+            assert!(p["stop"].as_array().unwrap().contains(&json!("\n")));
+            assert_eq!(p["n_predict"], if terminal { 32 } else { 48 });
             for stop in STOP {
                 assert!(p["stop"].as_array().unwrap().contains(&json!(stop)));
             }
@@ -839,7 +889,7 @@ mod tests {
         let model = weights(dir.path(), MODELS[0]);
         let port = free_port().unwrap();
         assert_ne!(port, 0);
-        let cmd = server_command(&binary, &model, port, "test", "alias").unwrap();
+        let cmd = server_command(&binary, &model, port, "test", "alias", Backend::Auto).unwrap();
         let args: Vec<_> = cmd
             .get_args()
             .map(|s| s.to_string_lossy().into_owned())
@@ -847,14 +897,36 @@ mod tests {
         let flag = |name: &str| args[args.iter().position(|v| v == name).unwrap() + 1].clone();
         assert_eq!(flag("--host"), "127.0.0.1");
         assert_eq!(flag("--port"), port.to_string());
-        assert_eq!(flag("--ctx-size"), "4096");
-        assert_eq!(flag("--cache-reuse"), "256");
+        assert_eq!(flag("--ctx-size"), "2048");
+        assert_eq!(flag("--cache-reuse"), "64");
         assert_eq!(flag("--parallel"), "1");
+        assert_eq!(flag("-ngl"), "auto");
+        assert_eq!(flag("--flash-attn"), "auto");
+        assert_eq!(Backend::Auto.fallback(true), Some(Backend::Cpu));
+        assert_eq!(Backend::Auto.fallback(false), Some(Backend::LegacyGpu));
+        assert_eq!(Backend::LegacyGpu.fallback(false), Some(Backend::Cpu));
+        assert_eq!(Backend::Cpu.fallback(false), None);
+        for (backend, count) in [(Backend::LegacyGpu, "99"), (Backend::Cpu, "0")] {
+            let cmd = server_command(&binary, &model, port, "test", "alias", backend).unwrap();
+            let args: Vec<_> = cmd.get_args().collect();
+            assert!(args
+                .windows(2)
+                .any(|pair| pair[0] == "-ngl" && pair[1] == count));
+            assert!(!args.iter().any(|arg| *arg == "--flash-attn"));
+        }
         assert!((1..=8).contains(&flag("--threads").parse::<usize>().unwrap()));
         assert!(args.contains(&"--no-webui".to_string()));
         assert!(!args.contains(&"test".to_string()));
-        assert!(server_command(&binary, &model, 0, "key", "test").is_err());
-        assert!(server_command(Path::new("relative"), &model, port, "key", "test").is_err());
+        assert!(server_command(&binary, &model, 0, "key", "test", Backend::Cpu).is_err());
+        assert!(server_command(
+            Path::new("relative"),
+            &model,
+            port,
+            "key",
+            "test",
+            Backend::Cpu
+        )
+        .is_err());
     }
     #[tokio::test]
     async fn shutdown_cancels_both_channels() {

@@ -147,114 +147,165 @@ export function attachTerminalFim({ term, client, shell, cwd, write, running }) 
   const owner = {};
   let generation = 0,
     ghost = "",
+    proposed = "",
+    visible = "",
     anchor,
-    pending = false,
-    disposed = false;
+    waiting = false,
+    disposed = false,
+    echoTimer;
   const active = () =>
     !disposed &&
     running() &&
     client.active("terminal") &&
     term.element.contains(document.activeElement) &&
     !term.hasSelection();
-  const same = (point) => point && anchor && point.x === anchor.x && point.row === anchor.row;
-  function dismiss() {
+  const same = (point) => point && anchor && point.x === anchor.x && point.row === anchor.row &&
+    point.cwd === anchor.cwd;
+  function cancel() {
     generation++;
-    pending = false;
+    clearTimeout(echoTimer);
+    waiting = false;
     client.cancel(owner);
-    ghost = "";
     anchor = null;
+  }
+  function hide() {
+    ghost = proposed = visible = "";
     screen.classList.remove("fim-showing");
     overlay.hidden = true;
     overlay.textContent = "";
   }
+  function dismiss() {
+    cancel();
+    hide();
+  }
   function position(point) {
-    const width = screen.clientWidth / term.cols;
-    const height = screen.clientHeight / term.rows;
-    if (!width || !height) return dismiss();
-    // The DOM renderer rounds individual cell widths at fractional scaling.
-    // Use its real caret when present and cell geometry for canvas renderers.
-    const caret = screen.querySelector(".xterm-cursor")?.getBoundingClientRect();
     const box = screen.getBoundingClientRect();
+    const width = box.width / term.cols;
+    const height = box.height / term.rows;
+    if (!width || !height) return dismiss();
+    const cursor = screen.querySelector(".xterm-cursor");
+    const caret = cursor?.getBoundingClientRect();
     const left = caret?.width ? caret.left - box.left : point.x * width;
     const top = caret?.height ? caret.top - box.top : point.y * height;
+    const room = box.width - left;
+    if (room < 1 || top < 0 || top >= box.height) return dismiss();
+    const { fontFamily, fontSize, fontWeight, letterSpacing } = term.options;
     Object.assign(overlay.style, {
       left: left + "px",
       top: top + "px",
-      fontFamily: term.options.fontFamily,
-      fontSize: term.options.fontSize + "px",
-      lineHeight: height + "px",
-      letterSpacing: term.options.letterSpacing + "px",
+      maxWidth: room + "px",
+      fontFamily,
+      fontWeight: String(fontWeight ?? "normal"),
+      fontSize: fontSize + "px",
+      lineHeight: (caret?.height || height) + "px",
+      letterSpacing: cursor ? getComputedStyle(cursor).letterSpacing : (letterSpacing || 0) + "px",
     });
     overlay.hidden = false;
     screen.classList.add("fim-showing");
-    // Do not insert a suffix the user could only see part of.
-    if (overlay.scrollWidth > screen.clientWidth - left + 1) dismiss();
+    // Clip at a grapheme boundary. Tab must never submit a hidden suffix.
+    if (overlay.textContent !== ghost) overlay.textContent = ghost;
+    visible = ghost;
+    if (overlay.scrollWidth > Math.round(room)) {
+      const parts = Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(ghost),
+        (item) => item.segment);
+      let low = 0, high = parts.length;
+      while (low + 1 < high) {
+        const mid = (low + high) >> 1;
+        overlay.textContent = parts.slice(0, mid).join("");
+        if (overlay.scrollWidth <= Math.round(room)) low = mid;
+        else high = mid;
+      }
+      visible = parts.slice(0, low).join("");
+      if (!visible.trim()) return dismiss();
+      overlay.textContent = visible;
+    }
   }
   async function render() {
     if (!active() || !line.atEnd || !line.text.trim()) return dismiss();
     const point = readPrompt(term, line.text, cwd);
-    if (!point) {
-      if (anchor) dismiss();
+    if (!waiting) {
+      if (!same(point)) return dismiss();
+      if (ghost) position(point);
       return;
     }
-    if (anchor && !same(point)) return dismiss();
-    if (ghost) return position(point);
-    if (!pending || anchor) return;
+    // Never predict a caret position from keydown. Keep the prior overlay
+    // until the shell actually echoes the edit, then update it in place.
+    if (!point) {
+      const buffer = term.buffer.active;
+      if (buffer.type !== "normal" || buffer.baseY !== buffer.viewportY) dismiss();
+      return;
+    }
+    clearTimeout(echoTimer);
+    waiting = false;
     anchor = point;
     const version = generation;
     const prompt = terminalPrompt({ ...point, shell, line: line.text });
-    const suffix = trimCompletion(await client.request(owner, prompt, true), true);
+    const cached = client.lookup?.(prompt, true);
+    if (cached === undefined) hide();
+    const result = cached ?? await client.request(owner, prompt, true);
     if (generation !== version) return;
-    pending = false;
+    const suffix = trimCompletion(result, true);
     const now = readPrompt(term, line.text, cwd);
     if (!suffix.trim() || !active() || !same(now) || suffix.startsWith("```")) return dismiss();
     ghost = suffix;
-    overlay.textContent = ghost;
+    proposed = line.text + ghost;
     position(now);
   }
   function input(data) {
-    dismiss();
-    if (!client.active("terminal")) return line.reset();
+    cancel();
+    if (!client.active("terminal")) {
+      hide();
+      return line.reset();
+    }
     line.feed(data);
-    pending = line.atEnd && !!line.text.trim();
-    // xterm emits onData before the PTY echoes the characters.
-    if (pending) queueMicrotask(render);
+    const editing = data === "\x7f" || data === "\b" || !/[\p{Cc}]/u.test(data) ||
+      data.startsWith("\x1b[200~");
+    if (!editing || !line.atEnd || !line.text.trim() || unsafe.test(line.text)) return hide();
+    if (!proposed.startsWith(line.text) || proposed === line.text) hide();
+    waiting = true;
+    echoTimer = setTimeout(dismiss, 800);
+    // onData precedes the echo. onRender will retry if it is still missing.
+    queueMicrotask(() => {
+      if (waiting && overlay.hidden) void render();
+    });
   }
   term.attachCustomKeyEventHandler((event) => {
-    const action = ghostAction(event, !!ghost, line.atEnd);
-    if (action === "pass") {
-      if (event.type === "keydown" && pending) {
-        dismiss();
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          return false;
-        }
-      }
-      return true;
-    }
-    const accept = action === "accept" && active() && same(readPrompt(term, line.text, cwd));
-    const text = ghost;
-    dismiss();
-    if (!accept && action !== "hide") return true;
-    event.preventDefault();
-    event.stopPropagation();
-    if (accept) {
+    if (event.type !== "keydown" || disposed) return true;
+    if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return true;
+    const action = ghostAction(event, !!visible, line.atEnd);
+    if (action === "accept" && !waiting && active() && same(readPrompt(term, line.text, cwd))) {
+      const text = visible;
+      dismiss();
+      event.preventDefault();
+      event.stopPropagation();
       line.feed(text);
       write(text);
+      return false;
     }
-    return false;
+    if (event.key === "Escape" && (waiting || anchor || visible)) {
+      dismiss();
+      event.preventDefault();
+      event.stopPropagation();
+      return false;
+    }
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && visible &&
+      (event.key === "Backspace" || (event.key.length === 1 && proposed.startsWith(line.text + event.key))))
+      return true;
+    dismiss();
+    return true;
   });
   const subscriptions = [
     term.onRender(() => {
-      if (pending || ghost) void render();
+      if (waiting || anchor) void render();
+    }),
+    term.onCursorMove(() => {
+      if (anchor && !same(readPrompt(term, line.text, cwd))) dismiss();
     }),
     term.onResize(dismiss),
     term.onScroll(dismiss),
     term.onSelectionChange(dismiss),
   ];
-  const blur = () => dismiss();
-  term.element.addEventListener("focusout", blur);
+  term.element.addEventListener("focusout", dismiss);
   const unsubscribe = client.subscribe(() => {
     if (!client.active("terminal")) {
       dismiss();
@@ -268,7 +319,7 @@ export function attachTerminalFim({ term, client, shell, cwd, write, running }) 
       disposed = true;
       dismiss();
       unsubscribe();
-      term.element.removeEventListener("focusout", blur);
+      term.element.removeEventListener("focusout", dismiss);
       subscriptions.forEach((s) => s.dispose());
       overlay.remove();
     },

@@ -164,7 +164,8 @@ pub async fn agent_start(
     generation: u64,
     model: String,
 ) -> Result<(), String> {
-    let root = super::opened_root(&app, "workspace")?;
+    let canonical = super::opened_root(&app, "workspace")?;
+    let root = super::process_path(&canonical);
     let old = {
         let mut slot = state.0.lock().map_err(err)?;
         if generation <= slot.latest {
@@ -187,12 +188,12 @@ pub async fn agent_start(
     }
     let mut command = Command::new(find_node());
     command
-        .arg(entry_script(&app)?)
-        .env("CODEMONKEY_APP", app_root(&app).to_string_lossy().to_string())
-        .env("CODEMONKEY_CWD", root.to_string_lossy().to_string())
+        .arg(super::process_path(&entry_script(&app)?).as_os_str())
+        .env("CODEMONKEY_APP", super::process_path(&app_root(&app)).as_os_str())
+        .env("CODEMONKEY_CWD", root.as_os_str())
         .env("CODEMONKEY_MODEL", model)
         .env("OPENROUTER_API_KEY", &key)
-        .current_dir(root)
+        .current_dir(&root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -442,7 +442,7 @@
 }
 .agent-step-thinking-row .agent-step-target,
 .agent-step-thinking .agent-step-target { color: var(--muted); }
-.agent-step-code { font-family: "'Cascadia Code','JetBrains Mono',Consolas,monospace"; font-size: 12px; }
+.agent-step-code { font-family: var(--mono, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace); font-size: 12px; }
 .agent-step-file { color: var(--accent, #6ea8fe); }
 .agent-step-stats {
   display: inline-flex;

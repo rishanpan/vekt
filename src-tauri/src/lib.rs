@@ -4,8 +4,10 @@ mod exthost;
 mod fim;
 mod extensions;
 mod lsp;
+mod paths;
 mod secrets;
 mod terminal;
+use paths::{display_path, process_path};
 use rusqlite::{types::ValueRef, Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -81,7 +83,7 @@ fn workspace_open(
     if !root.is_dir() {
         return Err("Not a folder".into());
     }
-    let name = root.to_string_lossy().to_string();
+    let name = display_path(&root);
     *state.0.lock().map_err(err)? = Some(root);
     external.0.lock().map_err(err)?.clear();
     Ok(name)
@@ -105,7 +107,7 @@ fn inspect_drop(state: State<Workspace>, paths: Vec<String>) -> Result<Vec<Value
             .as_ref()
             .and_then(|r| real.strip_prefix(r).ok())
             .map(|r| r.to_string_lossy().replace('\\', "/"));
-        result.push(json!({"absolute":real.to_string_lossy(),"parent":real.parent().map(|p|p.to_string_lossy()),"name":real.file_name().map(|n|n.to_string_lossy()),"dir":meta.is_dir(),"relative":relative}));
+        result.push(json!({"absolute":display_path(&real),"parent":real.parent().map(display_path),"name":real.file_name().map(|n|n.to_string_lossy()),"dir":meta.is_dir(),"relative":relative}));
     }
     Ok(result)
 }
@@ -137,7 +139,7 @@ fn external_open(state: State<ExternalFiles>, paths: Vec<String>) -> Result<Vec<
             files.insert(key.clone(), real.clone());
             key
         };
-        result.push(json!({"key":key,"absolute":real.to_string_lossy()}));
+        result.push(json!({"key":key,"absolute":display_path(&real)}));
     }
     Ok(result)
 }
@@ -371,7 +373,7 @@ async fn git_status(app: AppHandle) -> Result<String, String> {
         let root = opened_root(&app, "workspace")?;
         let o = Command::new("git")
             .args(["status", "--short", "--branch"])
-            .current_dir(root)
+            .current_dir(process_path(&root))
             .output()
             .map_err(err)?;
         if !o.status.success() {
@@ -389,7 +391,7 @@ async fn git_diff(app: AppHandle, path: String) -> Result<String, String> {
         scoped(&app, &path, false)?;
         let o = Command::new("git")
             .args(["show", &format!("HEAD:{path}")])
-            .current_dir(root)
+            .current_dir(process_path(&root))
             .output()
             .map_err(err)?;
         if !o.status.success() {

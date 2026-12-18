@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+- Fixed Codemonkey stopping after announcing an edit without emitting a tool call: when an edit request ends with an unfulfilled promise or raw tool-call markup, Codemonkey now adapts/nudges it to actually apply the change
+- Fixed Windows verbatim path prefixes (`\\?\`) leaking into Codemonkey commands, workspace paths, and LSP/agent tools
+- Fixed the monospace font stack on Codemonkey command rows (`.agent-step-code`) so commands render in crisp monospace instead of falling back to a serif font
+- Made local FIM ghost-text completion smoother and faster in both the editor and integrated terminal, preserving matching suggestions across keystrokes and adding subtle fade-in transitions
+- Fixed a crash (`Cannot read properties of null (reading 'dir')`) when creating a new file or folder from the Explorer inline input
+
 ## 0.3.0
 - Local ghost-text completion in the editor and the integrated terminal, powered by Qwen2.5-Coder running locally through llama.cpp: grey suggestions appear after you pause typing, Tab accepts and Escape dismisses
 - Qwen2.5-Coder 1.5B is the default model, with 3B as an option. Models are an opt-in download from Settings > AI / Autocomplete, where you can also cancel or delete them and turn editor and terminal completion on or off separately

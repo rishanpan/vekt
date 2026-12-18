@@ -19,11 +19,26 @@ export function createBudget(limits = PERSISTENT_LIMITS, now = Date.now) {
   };
 }
 
+// Device namespaces have no equivalent shell spelling. Restrict conversion
+// to absolute drive paths and UNC shares, including paths in quoted commands.
+export function stripVerbatimPrefix(value) {
+  return String(value)
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\(?=[a-z]:\\)/i, "");
+}
+
+export function shellPaths(value) {
+  return String(value).replace(/\\\\\?\\(UNC\\|(?=[a-z]:\\))/gi, (_, unc) => unc ? "\\\\" : "");
+}
+
+export const localPath = (value) => process.platform === "win32" ? stripVerbatimPrefix(value) : value;
+export const localCommand = (value) => process.platform === "win32" ? shellPaths(value) : value;
+
 const restricted = /^(?:\.git|\.ssh|\.gnupg|node_modules|\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx))$/i;
 
 export async function confinedPath(root, requested, { edit = false } = {}) {
-  const base = await realpath(root);
-  const path = resolve(base, String(requested || "."));
+  const base = localPath(await realpath(localPath(root)));
+  const path = resolve(base, localPath(String(requested || ".")));
   const rel = relative(base, path);
   if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel) || edit && !rel)
     throw new Error("Path must stay inside the workspace.");
