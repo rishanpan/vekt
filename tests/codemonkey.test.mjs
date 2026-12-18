@@ -14,6 +14,9 @@ import { changeSet } from "../src/agent/hunks.js";
 import { createSession } from "../src/agent/session.js";
 
 const tools = [{ name: "read", description: "Read a file", parameters: Type.Object({ path: Type.String() }) }];
+// A shell tool with a string and a numeric parameter, for the quoting cases.
+const toolsWithTimeout = [{ name: "bash", description: "Run",
+  parameters: Type.Object({ command: Type.String(), timeout: Type.Number() }) }];
 const envelope = '<tool_call>{"name":"read","arguments":{"path":"a.txt"}}</tool_call>';
 const assistant = (text, stopReason = "stop", errorMessage) => ({
   role: "assistant", content: text ? [{ type: "text", text }] : [],
@@ -63,6 +66,35 @@ test("the marker form DeepSeek leaks as text still runs the tool", () => {
     assert.equal(message.content[0].arguments.path, "a.txt");
   }
 });
+test("a dialect with bare attribute values still executes its tool call", () => {
+  // DeepSeek writes the marker dialect without quotes around attribute values,
+  // and a bare value is the same request as a quoted one. Requiring quotes
+  // dropped the whole call: no tool ran, no diff appeared and the raw markup
+  // was shown to the user, which looked like the model answering in prose.
+  const bare =
+    "<|DSML| calls> <|DSML| invoke name=bash> <|DSML| parameter name=command string=true>cat -n app.py</|DSML| parameter> </|DSML| invoke> </|DSML| calls>";
+  const quoted =
+    '<|DSML| calls> <|DSML| invoke name="bash"> <|DSML| parameter name="command" string="true">cat -n app.py</|DSML| parameter> </|DSML| invoke> </|DSML| calls>';
+  for (const text of [bare, quoted]) {
+    const calls = parseRawToolCalls(text, toolsWithTimeout, (t, call) => call.arguments);
+    assert.equal(calls.length, 1, text);
+    assert.equal(calls[0].name, "bash");
+    // Arguments are built on a null prototype so a tool name cannot reach
+    // Object.prototype, so compare as JSON rather than by prototype identity.
+    assert.equal(JSON.stringify(calls[0].arguments), '{"command":"cat -n app.py"}');
+  }
+  // A non-string parameter keeps its JSON type whichever way it was written.
+  const numeric = toolsWithTimeout;
+  const asNumber = (text) =>
+    JSON.stringify(parseRawToolCalls(text, numeric, (t, call) => call.arguments)[0]?.arguments);
+  assert.equal(
+    asNumber('<|DSML| calls> <|DSML| invoke name=bash> <|DSML| parameter name=command string=true>ls</|DSML| parameter> <|DSML| parameter name=timeout string=false>30</|DSML| parameter> </|DSML| invoke> </|DSML| calls>'),
+    '{"command":"ls","timeout":30}');
+  assert.equal(
+    asNumber('<|DSML| calls> <|DSML| invoke name="bash"> <|DSML| parameter name="command" string="true">ls</|DSML| parameter> <|DSML| parameter name="timeout" string="false">30</|DSML| parameter> </|DSML| invoke> </|DSML| calls>'),
+    '{"command":"ls","timeout":30}');
+});
+
 test("normal prose, code, ambiguous JSON, missing fields and unknown tools cannot execute", () => {
   const examples = [
     "Example: " + envelope, '```js\nconst x = "<|DSML|>";\n```',
@@ -130,7 +162,7 @@ test("Markdown tables, TeX, highlighting, links and malicious text", () => {
   assert.ok(!html.includes('href="javascript:'));
   assert.ok(!renderMarkdown("`$x$`").includes("class=\"katex\""));
   assert.ok(!renderMarkdown("$\\href{javascript:alert(1)}{click}$").includes('href="javascript:'));
-  assert.match(renderMarkdown("```diff\n@@ -1 +1 @@\n-old\n+new\n```"), /md-removed[\s\S]*md-added/);
+  assert.match(renderMarkdown("```diff\n@@ -1 +1 @@\n-old\n+new\n```"), /md-diff-del[\s\S]*md-diff-add/);
 });
 
 test("hunks apply selected changes only, preserving exact newlines", () => {

@@ -6,6 +6,14 @@ const writeWire = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
 const key = process.env.OPENROUTER_API_KEY || "";
 const cancelTimeoutMs = 3000;
+// A model turn may legitimately take minutes, and a tool-using turn restarts the
+// clock on every event, so this bounds silence rather than total time. Without
+// it a provider that never settles leaves the turn open forever: no error, no
+// turn_end, and the panel waits on a reply that cannot arrive. CODEMONKEY_IDLE_MS
+// exists so a test can drive the deadline without waiting five minutes.
+const idleTimeoutMs = Number(process.env.CODEMONKEY_IDLE_MS) > 0
+  ? Number(process.env.CODEMONKEY_IDLE_MS)
+  : 5 * 60 * 1000;
 let fatal = false;
 let active = null;
 let agent = null;
@@ -28,8 +36,42 @@ function emitError(error, turnId) {
   emit({ type: "error", message: safe(error), turnId });
 }
 
+/** Restarts the silence clock; every event out of the session counts as progress. */
+function touch() {
+  if (active && !active.ended) active.lastEvent = Date.now();
+}
+
+/**
+ * Resolves once the session has been silent for the idle timeout, and never
+ * before. The caller races the session prompt against it, so a provider that
+ * stops responding ends the turn instead of leaving it open forever.
+ */
+function idleDeadline(turn) {
+  let timer = null;
+  let settle = () => {};
+  const expired = new Promise((resolve) => { settle = resolve; });
+  const tick = () => {
+    if (turn.ended || turn.cancelled) return;
+    const silence = Date.now() - (turn.lastEvent || Date.now());
+    if (silence >= idleTimeoutMs) {
+      turn.timedOut = true;
+      emitError(
+        new Error("Codemonkey stopped responding. The model sent nothing for " +
+          Math.max(1, Math.round(idleTimeoutMs / 60000)) + " minutes; send the message again to retry."),
+        turn.id,
+      );
+      settle("timeout");
+      return;
+    }
+    timer = setTimeout(tick, Math.min(idleTimeoutMs, idleTimeoutMs - silence));
+  };
+  timer = setTimeout(tick, idleTimeoutMs);
+  return { expired, stop: () => clearTimeout(timer) };
+}
+
 function emitFromSession(payload) {
   if (fatal) return;
+  touch();
   if (payload.type === "turn_end") return;
   if (payload.type === "error") {
     if (active && !payload.nonTerminal) {
@@ -106,12 +148,20 @@ async function main() {
 
   async function prompt(command, turn) {
     active = turn;
+    turn.lastEvent = Date.now();
     trace("prompt dispatched");
+    const deadline = idleDeadline(turn);
     try {
-      await agent.prompt(command.text, { mode: command.mode, effort: command.effort, supportedParameters: command.supportedParameters });
+      const outcome = await Promise.race([
+        agent.prompt(command.text, { mode: command.mode, effort: command.effort, supportedParameters: command.supportedParameters })
+          .then(() => "done"),
+        deadline.expired,
+      ]);
+      if (outcome === "timeout") return;
     } catch (error) {
       if (!turn.cancelled && !turn.error) emitError(error, turn.id);
     } finally {
+      deadline.stop();
       if (!fatal) finish(turn, turn.cancelled);
       if (active === turn) active = null;
     }

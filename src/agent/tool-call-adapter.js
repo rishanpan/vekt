@@ -51,19 +51,27 @@ function dsmlCalls(text) {
   const calls = [];
   let rest = inner;
   while (rest) {
-    const invoke = /^<invoke name="([\w.-]+)">\s*([\s\S]*?)\s*<\/invoke>\s*/.exec(rest);
+    // Attribute values arrive quoted or bare, depending on the model and the
+    // dialect: `<invoke name="bash">` and `<invoke name=bash>` are the same
+    // request. Requiring quotes silently dropped every bare one.
+    const invoke = /^<invoke\s+name=(?:"([\w.-]+)"|([\w.-]+))\s*>\s*([\s\S]*?)\s*<\/invoke>\s*/.exec(rest);
     if (!invoke) return null;
-    let params = invoke[2].trim();
+    const invokeName = invoke[1] || invoke[2];
+    let params = invoke[3].trim();
     const args = Object.create(null);
     while (params) {
-      const parameter = /^<parameter name="([\w.-]+)" string="(true|false)">([\s\S]*?)<\/parameter>\s*/.exec(params);
-      if (!parameter || Object.hasOwn(args, parameter[1])) return null;
-      try { args[parameter[1]] = parameter[2] === "true" ? parameter[3] : JSON.parse(parameter[3]); }
+      const parameter = /^<parameter\s+name=(?:"([\w.-]+)"|([\w.-]+))(?:\s+string=(?:"(true|false)"|(true|false)))?\s*>([\s\S]*?)<\/parameter>\s*/.exec(params);
+      if (!parameter) return null;
+      const parameterName = parameter[1] || parameter[2];
+      const isString = (parameter[3] || parameter[4] || "true") === "true";
+      const body = parameter[5];
+      if (Object.hasOwn(args, parameterName)) return null;
+      try { args[parameterName] = isString ? body : JSON.parse(body); }
       catch { return null; }
       params = params.slice(parameter[0].length);
     }
     if (!safeObject(args)) return null;
-    calls.push({ name: invoke[1], arguments: args });
+    calls.push({ name: invokeName, arguments: args });
     rest = rest.slice(invoke[0].length);
   }
   return calls.length ? calls : null;

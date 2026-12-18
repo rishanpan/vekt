@@ -30,7 +30,7 @@ export async function createSession({ emit }) {
 }
 `;
 
-async function fixture(t) {
+async function fixture(t, env = {}) {
   const root = await mkdtemp(join(tmpdir(), "vekt-main-"));
   await mkdir(join(root, "agent"));
   await writeFile(join(root, "package.json"), '{"type":"module"}');
@@ -39,7 +39,7 @@ async function fixture(t) {
   await writeFile(join(root, "agent/session.js"), fakeSession);
   const child = spawn(process.execPath, [join(root, "agent/main.js")], {
     stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, OPENROUTER_API_KEY: "test-key-not-real" },
+    env: { ...process.env, OPENROUTER_API_KEY: "test-key-not-real", ...env },
   });
   const closed = once(child, "close");
   const lines = [];
@@ -114,6 +114,30 @@ test("NDJSON main flushes error and end on an unhandled rejection", async (t) =>
     { type: "error", message: "unhandled failure", turnId: "fatal" },
     { type: "turn_end", turnId: "fatal" },
   ]);
+});
+
+// The turn must end on its own even when nothing is ever aborted. A provider can
+// open the socket and then never reply; before the idle deadline the sidecar
+// waited forever, so the panel showed a running turn that could not finish.
+test("NDJSON main ends a prompt that never settles, with an error and a turn_end", async (t) => {
+  const f = await fixture(t, { CODEMONKEY_IDLE_MS: "150" });
+  f.send("prompt", { text: "hang", turnId: "idle" });
+  const lines = await f.waitFor(3);
+  assert.deepEqual(lines.map((m) => m.type), ["session_started", "error", "turn_end"]);
+  assert.match(lines[1].message, /stopped responding/);
+  assert.equal(lines[1].turnId, "idle");
+  assert.equal(lines[2].turnId, "idle");
+  // The process stays up: a stuck turn must not take the sidecar with it.
+  assert.equal(f.child.exitCode, null);
+});
+
+// Progress resets the clock, so a long but working turn is never cut short.
+test("NDJSON main keeps a turn alive while it is still making progress", async (t) => {
+  const f = await fixture(t, { CODEMONKEY_IDLE_MS: "400" });
+  f.send("prompt", { text: "say hi", turnId: "busy" });
+  const lines = await f.waitFor(3);
+  assert.deepEqual(lines.map((m) => m.type), ["session_started", "text_delta", "turn_end"]);
+  assert.equal(lines.some((m) => m.type === "error"), false);
 });
 
 test("NDJSON main terminates when a cancelled prompt never settles", async (t) => {
