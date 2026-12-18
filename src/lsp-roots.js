@@ -4,7 +4,7 @@
 export const MARKERS = {
   typescript: ["tsconfig.json", "jsconfig.json", "package.json"],
   javascript: ["tsconfig.json", "jsconfig.json", "package.json"],
-  rust: ["Cargo.toml"],
+  rust: ["Cargo.toml", ".git"],
   python: ["pyproject.toml", "setup.py", "requirements.txt", ".git"],
   json: [".git"],
 };

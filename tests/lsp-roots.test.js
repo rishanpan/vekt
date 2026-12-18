@@ -47,7 +47,9 @@ test("only markers of the right language count", () => {
   // A tsconfig-only workspace is still a root for TypeScript, and no marker
   // for a language with none declared.
   assert.equal(detectRoot("typescript", "src", files("tsconfig.json")), "");
-  assert.deepEqual(MARKERS.rust, ["Cargo.toml"]);
+  // A checkout is the fallback root for Rust, the same way it is for Python:
+  // a single .rs file in a repository belongs to that repository.
+  assert.deepEqual(MARKERS.rust, ["Cargo.toml", ".git"]);
   assert.equal(detectRoot("plaintext", "src", exists), null);
 });
 
@@ -76,4 +78,9 @@ test("only the five supported languages carry a server", () => {
   for (const id of ["html", "css", "go", "c", "cpp"]) {
     assert.equal(serverIds.includes(id), false);
   }
+});
+
+test("a repository root hosts a lone Rust file", () => {
+  const exists = files(".git", "notes/main.rs");
+  assert.equal(detectRoot("rust", "notes", exists), "");
 });

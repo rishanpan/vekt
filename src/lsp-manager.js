@@ -505,6 +505,9 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
       if (starting) return starting;
       const ticket = ++epoch;
       starting = (async () => {
+        // No marker above the file is a normal state, not a failure: a loose
+        // file still gets a server rooted at the open folder.
+        if (!root) root = uriOf("");
         if (!root) throw Error("Open a folder first");
         generation = `lsp-${languageId}-${Date.now().toString(36)}-${ticket}`;
         report("starting");
