@@ -479,3 +479,236 @@
   color: var(--bright);
   background: var(--chrome);
 }
+
+
+/* The detail page lives in the main editor area and covers the editor group,
+   exactly like the settings page beside it. */
+#extension-detail-page {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.ext-detail-page {
+  flex: 1;
+  font-size: 13px;
+  container-type: inline-size;
+}
+
+.ext-detail-tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ext-detail-close {
+  display: grid;
+  place-items: center;
+}
+
+.ext-detail-close svg {
+  width: 16px;
+  height: 16px;
+}
+
+.ext-detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ext-detail-wrap {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 0 clamp(20px, 4vw, 48px) 40px;
+}
+
+.ext-detail-page .ext-detail-header {
+  gap: 22px;
+  padding: 26px 0 18px;
+}
+
+.ext-detail-page .ext-detail-header .ext-icon {
+  flex: 0 0 72px;
+  width: 72px;
+  height: 72px;
+  font-size: 34px;
+  border-radius: 6px;
+}
+
+.ext-detail-page .ext-detail-info h1 {
+  margin: 0 0 6px;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  line-height: 1.2;
+  color: var(--bright);
+  overflow-wrap: anywhere;
+}
+
+.ext-detail-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.ext-detail-publisher {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ext-detail-id {
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+}
+
+.ext-detail-description {
+  margin: 0 0 8px;
+  max-width: 760px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+
+.ext-detail-page .ext-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+
+.ext-detail-reason {
+  margin: 6px 0 0;
+  max-width: 760px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.ext-detail-page .ext-detail-actions {
+  margin-top: 12px;
+}
+
+.ext-detail-page .ext-button {
+  padding: 4px 12px;
+  min-height: 26px;
+}
+
+.ext-button-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+.ext-detail-page .ext-button-primary:not(:disabled) {
+  color: var(--bg);
+}
+
+.ext-detail-page .ext-button-primary:not(:disabled):hover {
+  background: var(--accent);
+  filter: brightness(1.1);
+}
+
+.ext-detail-tabs {
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.ext-detail-tabs .ext-tab {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: transparent;
+  border-bottom-color: transparent;
+}
+
+.ext-detail-page .ext-detail-layout {
+  grid-template-columns: minmax(0, 1fr) 240px;
+  gap: 0 28px;
+}
+
+.ext-detail-page .ext-detail-content {
+  padding: 16px 0 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.ext-detail-page .ext-detail-content h1 { font-size: 22px; margin: 18px 0 8px; }
+.ext-detail-page .ext-detail-content h2 { font-size: 18px; margin: 18px 0 8px; }
+.ext-detail-page .ext-detail-content h3 { font-size: 15px; margin: 14px 0 6px; }
+.ext-detail-page .ext-detail-content h4,
+.ext-detail-page .ext-detail-content h5,
+.ext-detail-page .ext-detail-content h6 { font-size: 13px; }
+
+.ext-detail-page .ext-detail-content pre {
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
+.ext-detail-page .ext-detail-content .md-code code {
+  font-size: 12px;
+}
+
+.ext-detail-page .ext-detail-metadata {
+  padding: 16px 0 8px 24px;
+  font-size: 12px;
+  overflow-wrap: normal;
+}
+
+.ext-detail-page .ext-field {
+  gap: 2px;
+  margin-bottom: 14px;
+}
+
+.ext-detail-page .ext-field .ext-meta {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.ext-detail-page .ext-field-value,
+.ext-detail-page .ext-field a {
+  white-space: nowrap;
+}
+
+.ext-detail-page .ext-feature-group h4 {
+  font-size: 14px;
+  color: var(--bright);
+}
+
+/* Narrow editor areas (split view, small windows) stack the metadata below. */
+@container (max-width: 640px) {
+  .ext-detail-page .ext-detail-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ext-detail-page .ext-detail-metadata {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding-left: 0;
+  }
+  .ext-detail-page .ext-detail-header {
+    gap: 14px;
+  }
+}
+
+/* The row whose page is open in the editor area. */
+.ext-row.selected {
+  background: var(--hover);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.ext-row.selected .ext-row-main {
+  background: transparent;
+}

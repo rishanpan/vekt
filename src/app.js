@@ -3,7 +3,7 @@ import { themes, applyChrome, themeId } from "./themes.js";
 import { demoFiles, demoInvoke } from "./demo.js";
 import { loadSession, storeSession, dropPlan } from "./session.js";
 import { searchRegistry, downloadContribution, registryUrl } from "./marketplace.js";
-import { canManageInstalled, dedupeInstalled, nativeInstallInvoker, readInstalled, renderExtensionsPage, shouldFallBackToThemeContribution } from "./extensions-page.js";
+import { canManageInstalled, dedupeInstalled, nativeInstallInvoker, readInstalled, renderExtensionDetailPage, renderExtensionsPage, shouldFallBackToThemeContribution } from "./extensions-page.js";
 import { editorMenuGroups, actionEnabled, runCommand } from "./editor-actions.js";
 import {
   loadContributions,
@@ -117,6 +117,10 @@ let outlineTimer,
   serverStates = {},
   marketQuery = "",
   marketAbort;
+let extensionDetailOpen = false,
+  extensionDetailItem = null,
+  extensionDetailAbort = null,
+  extensionList = null;
 const pendingSaves = new Map(),
   externalPaths = new Map();
 const isExternal = (path) => path.startsWith(":external/");
@@ -310,6 +314,7 @@ function showSide() {
 function setView(v) {
   if (v !== "Extensions") marketAbort?.abort();
   if (v === "Settings") {
+    hideExtensionDetail();
     showSettings();
     return;
   }
@@ -750,6 +755,7 @@ async function openWorkspace(path, { restore = false } = {}) {
     const next = await invoke("workspace_open", { path }); // commit native root before discarding tabs
     closeSplit();
     hideSettings();
+    hideExtensionDetail();
     closeViewer();
     editor?.setModel(null);
     for (const f of opened.values()) {
@@ -961,6 +967,41 @@ async function applyInlineCompletion() {
 let inlineGhost = null,
   inlineKeyPresent = false;
 
+function hideExtensionDetail({ focusEditor = false } = {}) {
+  if (!extensionDetailOpen) return;
+  extensionDetailOpen = false;
+  extensionDetailItem = null;
+  extensionDetailAbort?.abort();
+  extensionDetailAbort = null;
+  const page = $("#extension-detail-page");
+  page.hidden = true;
+  clear(page);
+  extensionList?.refreshSelection?.();
+  if (focusEditor) editor?.focus();
+}
+/** Opens one extension as a full page in the editor area, like VS Code. */
+function showExtensionDetail(item) {
+  hideSettings();
+  extensionDetailAbort?.abort();
+  extensionDetailAbort = new AbortController();
+  extensionDetailOpen = true;
+  extensionDetailItem = item;
+  const page = $("#extension-detail-page");
+  clear(page);
+  page.hidden = false;
+  renderExtensionDetailPage(page, {
+    ...extensionPageOptions(),
+    item,
+    signal: extensionDetailAbort.signal,
+    closeIcon: () => {
+      const span = el("span");
+      span.innerHTML = icon("x");
+      return span;
+    },
+    onClose: () => hideExtensionDetail({ focusEditor: true }),
+  });
+  extensionList?.refreshSelection?.();
+}
 function hideSettings() {
   if (!settingsOpen) return;
   settingsOpen = false;
@@ -1073,6 +1114,7 @@ function addAiSettings(add, toggle) {
   });
 }
 function showSettings() {
+  hideExtensionDetail();
   settingsOpen = true;
   activity();
   const page = $("#settings-page");
@@ -1551,6 +1593,7 @@ async function openFile(path, line, { record = true } = {}) {
     if (editor && active && active !== path && editor.getModel() === opened.get(active)?.model)
       opened.get(active).viewState = editor.saveViewState();
     hideSettings();
+    hideExtensionDetail();
     active = path;
     selectedTree = path;
     closeViewer();
@@ -2470,14 +2513,8 @@ async function runExtensionCommand(id) {
   const result = await bridge.executeCommand(id, []);
   if (result !== null && result !== undefined) notify(typeof result === "string" ? result : "Command finished");
 }
-function renderMarketplace(host, tools) {
-  marketAbort?.abort();
-  marketAbort = new AbortController();
-  tools.append(ib("download", "Import VSIX / theme", () => $("#import-file").click()));
-  renderExtensionsPage(host, {
-    signal: marketAbort.signal,
-    initialQuery: marketQuery,
-    onQuery: (query) => { marketQuery = query; },
+function extensionPageOptions() {
+  return {
     loadInstalled: async () => {
       const result = await loadInstalled();
       if (!result.ok) return result;
@@ -2509,6 +2546,19 @@ function renderMarketplace(host, tools) {
       }
     },
     onError: fail,
+  };
+}
+function renderMarketplace(host, tools) {
+  marketAbort?.abort();
+  marketAbort = new AbortController();
+  tools.append(ib("download", "Import VSIX / theme", () => $("#import-file").click()));
+  extensionList = renderExtensionsPage(host, {
+    ...extensionPageOptions(),
+    signal: marketAbort.signal,
+    initialQuery: marketQuery,
+    onQuery: (query) => { marketQuery = query; },
+    onOpenDetail: (item) => showExtensionDetail(item),
+    getSelectedId: () => (extensionDetailOpen ? extensionDetailItem?.id : null),
   });
 }
 /** What extensions may ask of the workbench; every call goes through here. */
@@ -3054,6 +3104,10 @@ window.addEventListener(
       hideSettings();
       return;
     }
+    if (e.key === "Escape" && extensionDetailOpen) {
+      hideExtensionDetail({ focusEditor: true });
+      return;
+    }
     let mod = e.ctrlKey || e.metaKey,
       k = e.key.toLowerCase(),
       fn;
@@ -3062,7 +3116,7 @@ window.addEventListener(
     else if (mod && k === "p") fn = () => showPalette();
     else if (mod && e.shiftKey && k === "s") fn = saveAll;
     else if (mod && k === "s") fn = save;
-    else if (mod && k === "w") fn = () => (settingsOpen ? hideSettings() : closeTab(active));
+    else if (mod && k === "w") fn = () => (settingsOpen ? hideSettings() : extensionDetailOpen ? hideExtensionDetail({ focusEditor: true }) : closeTab(active));
     else if (mod && k === "b") fn = toggleSide;
     else if (mod && k === "j") fn = togglePanel;
     else if (mod && k === "\\") fn = split;

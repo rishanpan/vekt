@@ -84,6 +84,26 @@ export function installedListState(result) {
   return result.list.length === 0 ? "empty" : "ready";
 }
 
+// The sidebar list and the main-area detail page are separate views of the
+// same installed state. Whichever one finishes an install, uninstall or
+// enable/disable tells the other, so both show the same buttons afterwards.
+const changeListeners = new Set();
+
+export function onExtensionsChanged(listener) {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+
+function announceExtensionsChanged(source) {
+  for (const listener of [...changeListeners]) {
+    try {
+      listener(source);
+    } catch {
+      // One view failing to repaint must not stop the others.
+    }
+  }
+}
+
 function element(tag, className = "", text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -296,7 +316,7 @@ export function renderExtensionsPage(host, options) {
   const {
     signal, fetcher = fetch, loadInstalled, getManifest, install, uninstall, setEnabled,
     confirmUninstall = async () => true, onError = () => {}, onQuery = () => {},
-    initialQuery = "",
+    initialQuery = "", onOpenDetail = () => {}, getSelectedId = () => null,
   } = options;
 
   const root = element("section", "ext-page");
@@ -304,7 +324,7 @@ export function renderExtensionsPage(host, options) {
   root.tabIndex = -1;
   host.append(root);
   let tab = initialQuery.trim() ? "Search" : "Installed";
-  let query = initialQuery, offset = 0, selected = null, section = "README";
+  let query = initialQuery, offset = 0;
   let controller, timer, observer, actionControl, disposed = false;
   let iconUrls = [];
 
@@ -318,6 +338,7 @@ export function renderExtensionsPage(host, options) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    unsubscribe?.();
     cancel();
     actionControl?.abort();
     observer?.disconnect();
@@ -325,6 +346,9 @@ export function renderExtensionsPage(host, options) {
   }
 
   signal?.addEventListener("abort", dispose, { once: true });
+  const unsubscribe = onExtensionsChanged((source) => {
+    if (source !== root && !disposed && root.isConnected) render();
+  });
   observer = new MutationObserver(() => {
     if (!root.isConnected) dispose();
   });
@@ -397,6 +421,7 @@ export function renderExtensionsPage(host, options) {
     button.disabled = true;
     button.textContent = label;
     Promise.resolve().then(() => action()).then(() => {
+      if (!disposed) announceExtensionsChanged(root);
       if (!disposed && root.isConnected) render();
     }).catch((error) => {
       // A repaint is not a reason to hide a failure: the user asked for this
@@ -466,15 +491,35 @@ export function renderExtensionsPage(host, options) {
     return group;
   }
 
+  function isSelected(item) {
+    const id = getSelectedId();
+    return Boolean(id && item.id && String(id).toLowerCase() === item.id.toLowerCase());
+  }
+
+  function markSelection() {
+    const id = getSelectedId();
+    for (const article of root.querySelectorAll(".ext-row")) {
+      const on = Boolean(id && article.dataset.extId &&
+        article.dataset.extId.toLowerCase() === String(id).toLowerCase());
+      article.classList.toggle("selected", on);
+      if (on) article.setAttribute("aria-current", "true");
+      else article.removeAttribute("aria-current");
+    }
+  }
+
+  // The detail opens in the main editor area; the list stays where it is.
   function openDetail(item) {
-    selected = item;
-    section = "README";
-    render();
-    root.querySelector(".ext-back")?.focus();
+    onOpenDetail(item);
+    markSelection();
   }
 
   function row(item, state, s) {
     const article = element("article", "ext-row");
+    if (item.id) article.dataset.extId = item.id;
+    if (isSelected(item)) {
+      article.classList.add("selected");
+      article.setAttribute("aria-current", "true");
+    }
     const main = control("", () => openDetail(item), "ext-row-main");
     const icon = iconBox(), info = element("span", "ext-row-info");
     const title = element("strong", "ext-title", item.title);
@@ -505,10 +550,9 @@ export function renderExtensionsPage(host, options) {
   }
 
   function changeTab(next) {
-    if (tab === next && !selected) return;
+    if (tab === next) return;
     tab = next;
     offset = 0;
-    selected = null;
     render();
   }
 
@@ -520,7 +564,6 @@ export function renderExtensionsPage(host, options) {
       if (disposed) return;
       tab = "Search";
       offset = 0;
-      selected = null;
       render(true);
     }, immediate ? 0 : 300);
   }
@@ -587,46 +630,261 @@ export function renderExtensionsPage(host, options) {
     }
   }
 
-  function renderMetadata(column, detail, item) {
-    const repo = typeof detail?.repository === "string" ? detail.repository : detail?.repository?.url;
-    const link = safeLink(repo);
-    const date = detail?.timestamp || detail?.publishedAt || detail?.lastUpdated;
-    const parsedDate = date ? new Date(date) : null;
-    const fields = [
-      ["Repository", link ? externalLink(link, "Open repository") : "Unavailable"],
-      ["License", string(detail?.license, "Unavailable")],
-      ["Install count", Number.isFinite(detail?.downloadCount ?? item.downloads)
-        ? Intl.NumberFormat("en").format(detail?.downloadCount ?? item.downloads) : "Unavailable"],
-      ["Last updated", parsedDate && !Number.isNaN(parsedDate.getTime())
-        ? parsedDate.toLocaleDateString("en", { dateStyle: "medium" }) : "Unavailable"],
-    ];
-    column.replaceChildren();
-    for (const [label, value] of fields) {
-      const field = element("div", "ext-field");
-      field.append(element("span", "ext-meta", label),
-        typeof value === "string" ? element("span", "", value) : value);
-      column.append(field);
+  function render(focusSearch = false) {
+    if (disposed) return;
+    const s = begin();
+    root.replaceChildren();
+    const header = element("div", "ext-header");
+    const search = element("input", "ext-search");
+    search.type = "search";
+    search.placeholder = "Search extensions";
+    search.setAttribute("aria-label", "Search extensions");
+    search.value = query;
+    search.addEventListener("input", () => changeQuery(search.value));
+    search.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        changeQuery(search.value, true);
+      }
+    });
+    header.append(search, tabs(["Installed", "Search", "Popular"], tab, changeTab, "Extension filter"));
+    const body = element("div", "ext-body");
+    root.append(header, body);
+    renderList(s, body);
+    if (focusSearch) {
+      search.focus();
+      search.setSelectionRange?.(query.length, query.length);
     }
   }
 
-  async function renderDetail(s, body) {
-    const item = selected;
+  root.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.altKey || event.metaKey ||
+        event.key.length !== 1 || event.key === " " ||
+        event.target.closest("input, textarea, [contenteditable]")) return;
+    const search = root.querySelector(".ext-search");
+    if (!search) return;
+    event.preventDefault();
+    search.focus();
+    changeQuery(search.value += event.key);
+  });
+
+  render();
+  dispose.refreshSelection = markSelection;
+  return dispose;
+}
+
+function renderMetadata(column, detail, item) {
+  const repo = typeof detail?.repository === "string" ? detail.repository : detail?.repository?.url;
+  const link = safeLink(repo);
+  const date = detail?.timestamp || detail?.publishedAt || detail?.lastUpdated;
+  const parsedDate = date ? new Date(date) : null;
+  const fields = [
+    ["Repository", link ? externalLink(link, "Open repository") : "Unavailable"],
+    ["License", string(detail?.license, "Unavailable")],
+    ["Install count", Number.isFinite(detail?.downloadCount ?? item.downloads)
+      ? Intl.NumberFormat("en").format(detail?.downloadCount ?? item.downloads) : "Unavailable"],
+    ["Last updated", parsedDate && !Number.isNaN(parsedDate.getTime())
+      ? parsedDate.toLocaleDateString("en", { dateStyle: "medium" }) : "Unavailable"],
+  ];
+  column.replaceChildren();
+  for (const [label, value] of fields) {
+    const field = element("div", "ext-field");
+    field.append(element("span", "ext-meta", label),
+      typeof value === "string" ? element("span", "ext-field-value", value) : value);
+    column.append(field);
+  }
+}
+
+/**
+ * The VS Code-style extension page that lives in the main editor area. The
+ * sidebar keeps its list; this page shows one extension in full and reports
+ * every install, uninstall and enable/disable so the list stays in step.
+ */
+export function renderExtensionDetailPage(host, options) {
+  const {
+    item, signal, fetcher = fetch, loadInstalled, getManifest, install, uninstall, setEnabled,
+    confirmUninstall = async () => true, onError = () => {}, onClose = () => {},
+    closeIcon = null,
+  } = options;
+
+  const root = element("section", "ext-page ext-detail-page");
+  root.setAttribute("aria-label", "Extension: " + item.title);
+  root.tabIndex = -1;
+  host.append(root);
+  let section = "README";
+  let controller, actionControl, observer, disposed = false;
+  let iconUrls = [];
+
+  function cancel() {
+    controller?.abort();
+    for (const url of iconUrls) URL.revokeObjectURL(url);
+    iconUrls = [];
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    unsubscribe?.();
+    cancel();
+    actionControl?.abort();
+    observer?.disconnect();
+    signal?.removeEventListener("abort", dispose);
+    root.remove();
+  }
+
+  signal?.addEventListener("abort", dispose, { once: true });
+  const unsubscribe = onExtensionsChanged((source) => {
+    if (source !== root && !disposed && root.isConnected) render();
+  });
+  observer = new MutationObserver(() => {
+    if (!root.isConnected) dispose();
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+  if (signal?.aborted) dispose();
+
+  function begin() {
+    cancel();
+    controller = new AbortController();
+    return controller.signal;
+  }
+
+  function actionSignal() {
+    if (!actionControl || actionControl.signal.aborted) actionControl = new AbortController();
+    return actionControl.signal;
+  }
+
+  function active(s) {
+    return !disposed && !s.aborted && root.isConnected;
+  }
+
+  async function populateIcon(box, target, s) {
+    try {
+      const blob = await fetchIcon(target, { signal: s, fetcher });
+      if (!blob || !active(s)) return;
+      const url = URL.createObjectURL(blob);
+      iconUrls.push(url);
+      const img = element("img");
+      img.alt = "";
+      img.src = url;
+      img.addEventListener("load", () => {
+        if (active(s)) box.replaceChildren(img);
+      }, { once: true });
+    } catch {
+      // The fallback remains visible when an icon is missing or unreadable.
+    }
+  }
+
+  async function contributionsFor(target, s) {
+    if (canManageInstalled(target.installed)) {
+      const manifest = await getManifest(target.installed.id);
+      s.throwIfAborted();
+      return manifestContributions(target, { manifest, signal: s, fetcher });
+    }
+    return manifestContributions(target, { signal: s, fetcher });
+  }
+
+  async function installedResult() {
+    try {
+      return await loadInstalled();
+    } catch (error) {
+      return { ok: false, error: errorText(error) };
+    }
+  }
+
+  function runAction(button, label, action) {
+    if (disposed || !root.isConnected) return;
+    button.disabled = true;
+    button.textContent = label;
+    Promise.resolve().then(() => action()).then(() => {
+      if (!disposed) announceExtensionsChanged(root);
+      if (!disposed && root.isConnected) render();
+    }).catch((error) => {
+      if (disposed || error?.name === "AbortError") return;
+      onError(error);
+      if (root.isConnected) render();
+    });
+  }
+
+  function actions(target, state, s) {
+    const group = element("div", "ext-actions");
+    const info = target.installed;
+    if (state === "error") {
+      const btn = control("Install status unavailable", () => {});
+      btn.disabled = true;
+      group.append(btn);
+      return group;
+    }
+    if (info) {
+      if (!canManageInstalled(info)) {
+        group.append(element("span", "ext-note", "Installed · Read only"));
+        return group;
+      }
+      const toggle = control(info.enabled ? "Disable" : "Enable", () => {
+        runAction(toggle, info.enabled ? "Disabling…" : "Enabling…",
+          () => setEnabled(info, !info.enabled));
+      });
+      const remove = control("Uninstall", async () => {
+        remove.disabled = true;
+        try {
+          const confirmed = await confirmUninstall(info);
+          if (!active(s)) return;
+          if (!confirmed) {
+            remove.disabled = false;
+            return;
+          }
+          runAction(remove, "Uninstalling…", () => uninstall(info));
+        } catch (error) {
+          if (active(s)) {
+            onError(error);
+            remove.disabled = false;
+          }
+        }
+      });
+      group.append(toggle, remove);
+      return group;
+    }
+    const add = control("Install", () => {
+      const live = actionSignal();
+      runAction(add, "Installing…", async () => {
+        const file = await downloadContribution(target, { signal: live, fetcher });
+        live.throwIfAborted();
+        await install(file, target);
+      });
+    }, "ext-button ext-button-primary");
+    group.append(add);
+    return group;
+  }
+
+  async function renderBody(s, body) {
     const header = element("div", "ext-detail-header");
     const icon = iconBox(), info = element("div", "ext-detail-info"), support = badge();
+    const reason = element("p", "ext-detail-reason");
+    reason.hidden = true;
+    const description = element("p", "ext-detail-description", item.description || "");
+    description.hidden = !item.description;
     const actionHost = element("div", "ext-detail-actions");
-    info.append(element("h3", "", item.title),
-      element("p", "ext-meta", [item.namespace || "Unknown publisher", item.version || "Version unavailable"].join(" · ")),
-      support, actionHost);
+    const byline = element("p", "ext-meta ext-detail-byline");
+    const publisher = element("span", "ext-detail-publisher", item.namespace || "Unknown publisher");
+    byline.append(publisher, element("span", "", item.version || "Version unavailable"));
+    if (item.id) byline.append(element("span", "ext-detail-id", item.id));
+    info.append(element("h1", "", item.title), byline, description, support, reason, actionHost);
     header.append(icon, info);
-    const layout = element("div", "ext-detail-layout");
-    const content = element("div", "ext-detail-content");
-    const metadata = element("aside", "ext-detail-metadata");
-    layout.append(content, metadata);
-    body.append(header, tabs(["README", "Features", "Changelog"], section, (next) => {
+
+    const tabBar = tabs(["README", "Features", "Changelog"], section, (next) => {
       if (next === section) return;
       section = next;
       render();
-    }, "Extension detail"), layout);
+    }, "Extension detail");
+    tabBar.classList.add("ext-detail-tabs");
+
+    const layout = element("div", "ext-detail-layout");
+    const content = element("div", "ext-detail-content");
+    content.setAttribute("aria-label", section);
+    const metadata = element("aside", "ext-detail-metadata");
+    metadata.setAttribute("aria-label", "Extension information");
+    layout.append(content, metadata);
+    body.append(header, tabBar, layout);
     note(content, "Loading " + section + "…");
     renderMetadata(metadata, null, item);
     populateIcon(icon, item, s);
@@ -636,20 +894,32 @@ export function renderExtensionsPage(host, options) {
     const state = installedListState(installed);
     const current = { ...item, installed: state === "error" || !item.id ? item.installed : byId(installed.list, item.id) };
     if (state === "error") note(actionHost, "Could not read installed extensions", () => render(), installed.error);
-    actionHost.append(actions(current, state, s, true));
+    actionHost.append(actions(current, state, s));
 
     const detailJob = fetchDetail(current, { signal: s, fetcher }).then((detail) => {
       if (!active(s)) return;
       renderMetadata(metadata, detail, current);
       if (!current.icon && detail.files?.icon) populateIcon(icon, { icon: detail.files.icon }, s);
+      if (!description.textContent && detail.description) {
+        description.textContent = detail.description;
+        description.hidden = false;
+      }
     }).catch(() => {
       // Local extensions need not have an Open VSX entry.
     });
     const manifestJob = contributionsFor(current, s).then((c) => {
-      if (active(s)) applyBadge(support, c, null, current.id);
+      if (active(s)) {
+        applyBadge(support, c, null, current.id);
+        reason.textContent = support.title || "";
+        reason.hidden = !reason.textContent;
+      }
       return { ok: true, contributions: c };
     }).catch((error) => {
-      if (active(s)) applyBadge(support, null, error, current.id);
+      if (active(s)) {
+        applyBadge(support, null, error, current.id);
+        reason.textContent = support.title || "";
+        reason.hidden = !reason.textContent;
+      }
       return { ok: false, error };
     });
 
@@ -681,66 +951,39 @@ export function renderExtensionsPage(host, options) {
     await Promise.all([detailJob, manifestJob]);
   }
 
-  function render(focusSearch = false) {
+  function render() {
     if (disposed) return;
     const s = begin();
+    // Keep the reader's place in a long README when an action repaints the page.
+    const scroll = root.querySelector(".ext-detail-scroll")?.scrollTop ?? 0;
     root.replaceChildren();
-    if (selected) {
-      const back = control("← Back", () => {
-        selected = null;
-        render();
-        root.querySelector(".ext-search")?.focus();
-      }, "ext-back");
-      back.setAttribute("aria-label", "Back to extensions");
-      root.append(back);
-      const body = element("div", "ext-body");
-      root.append(body);
-      renderDetail(s, body).catch((error) => {
-        if (active(s)) note(body, "Could not load extension details", () => render(), error);
-      });
-      return;
-    }
-    const header = element("div", "ext-header");
-    const search = element("input", "ext-search");
-    search.type = "search";
-    search.placeholder = "Search extensions";
-    search.setAttribute("aria-label", "Search extensions");
-    search.value = query;
-    search.addEventListener("input", () => changeQuery(search.value));
-    search.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        event.stopPropagation();
-        changeQuery(search.value, true);
-      }
+    const head = element("div", "settings-tab ext-detail-tab");
+    const title = element("span", "ext-detail-tab-title", "Extension: " + item.title);
+    const close = element("button", "ext-detail-close");
+    close.type = "button";
+    close.title = "Close extension";
+    close.setAttribute("aria-label", "Close extension");
+    if (closeIcon) close.append(closeIcon());
+    else close.textContent = "×";
+    close.addEventListener("click", () => onClose());
+    head.append(title, close);
+    const scrollBox = element("div", "ext-detail-scroll");
+    const body = element("div", "ext-detail-wrap");
+    scrollBox.append(body);
+    root.append(head, scrollBox);
+    renderBody(s, body).catch((error) => {
+      if (active(s)) note(body, "Could not load extension details", () => render(), error);
+    }).finally(() => {
+      if (scroll && active(s)) scrollBox.scrollTop = scroll;
     });
-    header.append(search, tabs(["Installed", "Search", "Popular"], tab, changeTab, "Extension filter"));
-    const body = element("div", "ext-body");
-    root.append(header, body);
-    renderList(s, body);
-    if (focusSearch) {
-      search.focus();
-      search.setSelectionRange?.(query.length, query.length);
-    }
   }
 
   root.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && selected) {
+    if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      selected = null;
-      render();
-      root.querySelector(".ext-search")?.focus();
-      return;
+      onClose();
     }
-    if (selected || event.ctrlKey || event.altKey || event.metaKey ||
-        event.key.length !== 1 || event.key === " " ||
-        event.target.closest("input, textarea, [contenteditable]")) return;
-    const search = root.querySelector(".ext-search");
-    if (!search) return;
-    event.preventDefault();
-    search.focus();
-    changeQuery(search.value += event.key);
   });
 
   render();
