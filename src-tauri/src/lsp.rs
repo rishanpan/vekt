@@ -94,6 +94,11 @@ fn valid_generation(generation: &str) -> bool {
 fn workspace_directory(app: &AppHandle, cwd: &str) -> Result<PathBuf, String> {
   let root = super::opened_root(app, "workspace")?;
   let directory = PathBuf::from(cwd).canonicalize().map_err(err)?;
+  // The workspace root arrives as the page spelled it, so it can hold a
+  // symlinked home, a trailing separator or `..`. The candidate is
+  // canonicalized above, so compare like with like or every server started
+  // against a project subfolder is refused as "outside the open workspace".
+  let root = root.canonicalize().unwrap_or(root);
   if !directory.starts_with(&root) || !directory.is_dir() {
     return Err("Language server folder is outside the open workspace".into());
   }
@@ -386,7 +391,13 @@ pub async fn lsp_start(
       return Ok(());
     }
   }
-  state.servers.remove(&lang);
+  // A replaced server has to be killed, not just forgotten. Its reader thread
+  // holds another reference, so dropping it from the map left the process
+  // running: a stray rust-analyzer keeps the cargo lock and the next one waits
+  // forever, which looks like a server that starts and then never answers.
+  if let Some(previous) = state.servers.remove(&lang) {
+    previous.terminate();
+  }
   let (server, stdout) = spawn(command, &generation)?;
   state.servers.insert(lang.clone(), server);
   let weak = Arc::downgrade(&registry);
