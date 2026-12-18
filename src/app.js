@@ -2336,11 +2336,15 @@ async function removeContribution(id) {
   registerAllContributions();
   renderSide();
 }
-/** The status bar line reads like "Pyright: ready · rust-analyzer: not found". */
+/** The status bar line reads like "rust-analyzer: not running · JSON: ready". */
 function setServerStatus(languageId, label, state) {
   const text = String(state || "");
-  serverStates[label] = text === "ready" || text === "starting" || text === "stopped" ? "" : `${label}: ${text}`;
-  if (text) serverStates[label] = `${label}: ${text}`;
+  // A working server does not need a permanent line, but the user has to be
+  // able to tell it is there. Every server therefore keeps its entry, and the
+  // bar lists a server as soon as it is asked for anything at all; a failure
+  // replaces the state so the reason stays visible.
+  void languageId;
+  serverStates[label] = `${label}: ${text || "idle"}`;
   const line = Object.values(serverStates).filter(Boolean).join(" · ");
   const shown = line || "Language servers: idle";
   for (const e of document.querySelectorAll(".server-status")) {

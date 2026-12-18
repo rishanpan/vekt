@@ -26,18 +26,29 @@ test("a tsconfig near the file wins over a package.json higher up", () => {
   assert.equal(detectRoot("javascript", "web/client/src", exists), "web/client");
 });
 
-test("no marker means the workspace root itself", () => {
-  assert.equal(detectRoot("rust", "src/deep", files()), "");
+// null and "" are different answers. "" is a marker at the workspace root,
+// which is a real project; null is no marker anywhere. Collapsing the two made
+// a project rooted at a single Cargo.toml look like one with no marker at all.
+test("a marker at the workspace root is the root, not a miss", () => {
+  assert.equal(detectRoot("rust", "src/deep", files("Cargo.toml")), "");
   assert.equal(detectRoot("python", "pkg", files("pkg/pyproject.toml")), "pkg");
-  assert.equal(detectRoot("go", "cmd/app", files("go.mod")), "");
+  // A language with no markers declared simply has no root of its own.
+  assert.equal(detectRoot("go", "cmd/app", files("go.mod")), null);
+});
+
+test("no marker anywhere is null, so a lone file still gets a server", () => {
+  assert.equal(detectRoot("rust", "src/deep", files()), null);
+  assert.equal(detectRoot("python", "", files()), null);
 });
 
 test("only markers of the right language count", () => {
   const exists = files("Cargo.toml", "src/main.rs");
   assert.equal(detectRoot("rust", "src", exists), "");
-  assert.equal(detectRoot("typescript", "src", exists), "");
+  // A tsconfig-only workspace is still a root for TypeScript, and no marker
+  // for a language with none declared.
+  assert.equal(detectRoot("typescript", "src", files("tsconfig.json")), "");
   assert.deepEqual(MARKERS.rust, ["Cargo.toml"]);
-  assert.equal(detectRoot("plaintext", "src", exists), "");
+  assert.equal(detectRoot("plaintext", "src", exists), null);
 });
 
 test("settings read back with sane defaults", () => {

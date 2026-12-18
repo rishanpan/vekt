@@ -648,7 +648,12 @@ export function createLanguageClients({ monaco: m, invoke, listen, status, uriFo
         : "";
     const dir = relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : "";
     const marker = detectRoot(languageId, dir, exists);
-    return marker ? `${base.replace(/\/$/, "")}/${marker}` : base;
+    // `null` means no marker at all: the workspace root is still a usable
+    // project root, and a lone file in an empty folder has nothing better.
+    // An empty string means the marker is at the root, so the root is the answer.
+    const suffix = marker === null ? "" : marker;
+    const trimmed = base.replace(/\/$/, "");
+    return suffix ? `${trimmed}/${suffix}` : trimmed;
   }
 
   async function detach(model) {

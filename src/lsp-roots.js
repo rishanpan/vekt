@@ -25,11 +25,14 @@ export function ancestry(dir) {
  */
 export function detectRoot(languageId, fileDir, exists) {
   const markers = MARKERS[languageId];
-  if (!markers) return "";
+  if (!markers) return null;
   for (const dir of ancestry(fileDir)) {
     for (const marker of markers) if (exists(dir ? `${dir}/${marker}` : marker)) return dir;
   }
-  return "";
+  // `null` is "no marker found". An empty string is a real answer: the marker
+  // sits at the workspace root itself, which is what a project with a single
+  // Cargo.toml at the top looks like.
+  return null;
 }
 
 export function settingKey(languageId, name) {
