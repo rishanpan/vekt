@@ -180,6 +180,13 @@ async function main() {
     const version = epoch;
     const turn = command.type === "prompt" ? { id: command.turnId } : null;
     if (turn) queued.add(turn);
+    // Loading the SDK takes seconds and happens behind `await ready` below, so
+    // without this the panel heard nothing at all until the session was up and
+    // showed a turn that looked open with no activity. A tool_update with no
+    // tool id is the status line the client already reads, so this needs no new
+    // wire type, and it carries the turn id so the panel attributes it and the
+    // idle deadline restarts while the import runs.
+    if (turn) emit({ type: "tool_update", text: "Starting Codemonkey", turnId: turn.id });
     chain = chain.then(async () => {
       await ready;
       if (fatal || version !== epoch) return;

@@ -30,6 +30,11 @@ export async function createSession({ emit }) {
 }
 `;
 
+// Every prompt now announces itself before the SDK has loaded, so a test that
+// asserts a whole frame sequence states that frame once here rather than
+// counting offsets.
+const start = (turnId) => ({ type: "tool_update", text: "Starting Codemonkey", turnId });
+
 async function fixture(t, env = {}) {
   const root = await mkdtemp(join(tmpdir(), "vekt-main-"));
   await mkdir(join(root, "agent"));
@@ -78,13 +83,15 @@ async function fixture(t, env = {}) {
 test("NDJSON main: success, rejection, cancellation and another prompt", async (t) => {
   const f = await fixture(t);
   f.send("prompt", { text: "say hi", turnId: "one" });
-  assert.deepEqual(await f.waitFor(3), [
+  assert.deepEqual(await f.waitFor(4), [
+    start("one"),
     { type: "session_started" },
     { type: "text_delta", text: "Hi!", turnId: "one" },
     { type: "turn_end", turnId: "one" },
   ]);
   f.send("prompt", { text: "reject", turnId: "two" });
-  assert.deepEqual((await f.waitFor(5)).slice(3), [
+  assert.deepEqual((await f.waitFor(7)).slice(4), [
+    start("two"),
     { type: "error", message: "provider rejected prompt", turnId: "two" },
     { type: "turn_end", turnId: "two" },
   ]);
@@ -93,7 +100,10 @@ test("NDJSON main: success, rejection, cancellation and another prompt", async (
   await f.waitForDispatch(3);
   f.send("new_session");
   f.send("prompt", { text: "say hi", turnId: "four" });
-  assert.deepEqual((await f.waitFor(9)).slice(5), [
+  // The abortable prompt announced itself when it was queued, before it was
+  // dispatched, so the frames from there on start at the abort.
+  assert.deepEqual((await f.waitFor(13)).slice(8), [
+    start("four"),
     { type: "turn_end", turnId: "three", aborted: true },
     { type: "session_started" },
     { type: "text_delta", text: "Hi!", turnId: "four" },
@@ -110,6 +120,7 @@ test("NDJSON main flushes error and end on an unhandled rejection", async (t) =>
   const [code] = await f.closed;
   assert.equal(code, 1);
   assert.deepEqual(f.lines.map(JSON.parse), [
+    start("fatal"),
     { type: "session_started" },
     { type: "error", message: "unhandled failure", turnId: "fatal" },
     { type: "turn_end", turnId: "fatal" },
@@ -122,11 +133,13 @@ test("NDJSON main flushes error and end on an unhandled rejection", async (t) =>
 test("NDJSON main ends a prompt that never settles, with an error and a turn_end", async (t) => {
   const f = await fixture(t, { CODEMONKEY_IDLE_MS: "150" });
   f.send("prompt", { text: "hang", turnId: "idle" });
-  const lines = await f.waitFor(3);
-  assert.deepEqual(lines.map((m) => m.type), ["session_started", "error", "turn_end"]);
-  assert.match(lines[1].message, /stopped responding/);
-  assert.equal(lines[1].turnId, "idle");
+  const lines = await f.waitFor(4);
+  assert.deepEqual(lines.map((m) => m.type), ["tool_update", "session_started", "error", "turn_end"]);
+  assert.match(lines[2].message, /stopped responding/);
+  // session_started is not a turn event, so only the turn frames carry an id.
+  assert.equal(lines[0].turnId, "idle");
   assert.equal(lines[2].turnId, "idle");
+  assert.equal(lines[3].turnId, "idle");
   // The process stays up: a stuck turn must not take the sidecar with it.
   assert.equal(f.child.exitCode, null);
 });
@@ -135,8 +148,8 @@ test("NDJSON main ends a prompt that never settles, with an error and a turn_end
 test("NDJSON main keeps a turn alive while it is still making progress", async (t) => {
   const f = await fixture(t, { CODEMONKEY_IDLE_MS: "400" });
   f.send("prompt", { text: "say hi", turnId: "busy" });
-  const lines = await f.waitFor(3);
-  assert.deepEqual(lines.map((m) => m.type), ["session_started", "text_delta", "turn_end"]);
+  const lines = await f.waitFor(4);
+  assert.deepEqual(lines.map((m) => m.type), ["tool_update", "session_started", "text_delta", "turn_end"]);
   assert.equal(lines.some((m) => m.type === "error"), false);
 });
 
@@ -149,5 +162,5 @@ test("NDJSON main terminates when a cancelled prompt never settles", async (t) =
   const [code] = await f.closed;
   assert.equal(code, 1);
   assert.deepEqual(f.lines.map(JSON.parse).map((m) => m.type),
-    ["session_started", "error", "turn_end"]);
+    ["tool_update", "session_started", "error", "turn_end"]);
 });
